@@ -30,7 +30,7 @@ export function ProductThumb({
   size = 'md',
 }: {
   product: Pick<Product, 'name' | 'image' | 'iconKey' | 'category'>;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'card';
 }) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -39,6 +39,7 @@ export function ProductThumb({
     sm: 'w-10 h-10 rounded-lg',
     md: 'w-12 h-12 rounded-xl',
     lg: 'w-20 h-20 rounded-xl',
+    card: 'w-full h-28 rounded-xl',
     xl: 'w-full h-44 rounded-xl',
   }[size];
 
@@ -47,6 +48,7 @@ export function ProductThumb({
     sm: 18,
     md: 20,
     lg: 28,
+    card: 36,
     xl: 44,
   }[size];
 
@@ -274,7 +276,7 @@ export function ToastContainer({
 
   return (
     <div
-      className="fixed top-20 right-4 z-[100] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"
+      className="fixed top-3 left-1/2 -translate-x-1/2 z-[100] flex flex-col gap-2 max-w-md w-full pointer-events-none px-4"
       aria-live="polite"
     >
       {toasts.map((t) => {
