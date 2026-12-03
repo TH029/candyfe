@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-brand-primary: #1E5EFF;
+  --color-brand-dark: #0A2540;
+  --color-brand-light: #EAF1FF;
+  --color-surface-bg: #F7F9FC;
+  --color-text-primary: #1B1F24;
+  --color-text-secondary: #5B6770;
+  --color-status-success: #12B76A;
+  --color-status-warning: #F79009;
+  --color-status-error: #F04438;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #1B1F24;
+    background-color: #F7F9FC;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* High contrast accessibility mode */
+  .high-contrast {
+    --hc-border: #0A2540;
+    filter: contrast(1.12);
+  }
+
+  .high-contrast body,
+  .high-contrast main {
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
+  }
+
+  .high-contrast .border,
+  .high-contrast .border-b,
+  .high-contrast .border-t,
+  .high-contrast .border-r,
+  .high-contrast .border-l {
+    border-color: #0A2540 !important;
+  }
+
+  /* Focus ring accessibility */
+  *:focus-visible {
+    outline: 2px solid #1E5EFF;
+    outline-offset: 2px;
+  }
+}
+
+/* Custom clean scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+.candyfe-scroll-blue {
+  scrollbar-width: thin;
+  scrollbar-color: #1E5EFF #EAF1FF;
+}
+
+.candyfe-scroll-blue::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.candyfe-scroll-blue::-webkit-scrollbar-track {
+  background: #EAF1FF;
+  border-radius: 9999px;
+}
+
+.candyfe-scroll-blue::-webkit-scrollbar-thumb {
+  background: #1E5EFF;
+  border-radius: 9999px;
+}
+
+.candyfe-scroll-blue::-webkit-scrollbar-thumb:hover {
+  background: #164BE0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+}
