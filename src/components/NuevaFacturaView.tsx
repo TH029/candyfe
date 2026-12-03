@@ -176,6 +176,11 @@ export function NuevaFacturaView({
   const [dianStep, setDianStep] = useState<number>(0); // 0 idle, 1..4 steps
   const [dianResultStatus, setDianResultStatus] = useState<'Aceptada' | 'Rechazada' | null>(null);
   const [emittedInvoicePreview, setEmittedInvoicePreview] = useState<Invoice | null>(null);
+  const [isEmittingFactura, setIsEmittingFactura] = useState(false);
+  const [emitAlert, setEmitAlert] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [sendModalState, setSendModalState] = useState<{
     invoice: Invoice;
     channel: DeliveryChannel;
@@ -449,9 +454,16 @@ export function NuevaFacturaView({
     onToast('success', `Escaneado: ${found.name}`);
   };
 
-  const buildCurrentInvoice = (status: Invoice['dianStatus'], numOverride?: string): Invoice => {
+  const buildCurrentInvoice = (
+    status: Invoice['dianStatus'],
+    numOverride?: string,
+    cufeOverride?: string
+  ): Invoice => {
     const invNum = numOverride || nextInvoiceNumber;
-    const cufe = status === 'Borrador' ? '' : generateCufe(invNum, storeConfig.nit, totals.total);
+    const cufe =
+      status === 'Borrador'
+        ? ''
+        : cufeOverride || generateCufe(invNum, storeConfig.nit, totals.total);
     const inv: Invoice = {
       id: `inv-${Date.now()}`,
       number: invNum,
@@ -478,7 +490,7 @@ export function NuevaFacturaView({
     return inv;
   };
 
-  const handleTriggerEmit = () => {
+  const handleEmitirFactura = async () => {
     if (!canEmit) {
       onToast('error', 'No tienes permisos para esta acción');
       return;
@@ -498,29 +510,75 @@ export function NuevaFacturaView({
       return;
     }
 
-    if (offlineMode) {
-      const queuedInvoice = buildCurrentInvoice('Pendiente (Sin conexión)');
-      onEmitInvoice(queuedInvoice);
-      setAmountPaidInput('');
-      setMobileSheetOpen(false);
-      return;
-    }
-
-    // Start DIAN simulated steps
+    setEmitAlert(null);
+    setIsEmittingFactura(true);
     setDianResultStatus(null);
     setEmittedInvoicePreview(null);
     setDianStep(1);
-    setTimeout(() => setDianStep(2), 450);
-    setTimeout(() => setDianStep(3), 900);
-    setTimeout(() => {
+
+    try {
+      const response = await fetch('http://localhost:3000/api/facturar', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          numeroFactura: nextInvoiceNumber,
+          establecimiento: {
+            nombre: storeConfig.businessName,
+            nit: storeConfig.nit,
+          },
+          cliente: customer,
+          productos: invoiceItems.map((item) => ({
+            productId: item.productId,
+            name: item.name,
+            sku: item.sku,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            ivaRate: item.ivaRate,
+            discountType: item.discountType,
+            discountValue: item.discountValue,
+          })),
+          subtotal: totals.netSubtotal,
+          iva: totals.ivaTotal,
+          total: totals.total,
+          metodoPago: paymentMethod,
+          montoPagado: paidNumber,
+          cambio: changeAmount,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = (await response.json()) as {
+        cufe?: string;
+        numeroFactura?: string;
+      };
+      const cufe = (data.cufe || '').trim();
+      if (!cufe) {
+        throw new Error('CUFE vacío en respuesta');
+      }
+
+      const issued = buildCurrentInvoice('Aceptada', data.numeroFactura, cufe);
       setDianStep(4);
-      const issued = buildCurrentInvoice('Aceptada');
       setDianResultStatus('Aceptada');
       setEmittedInvoicePreview(issued);
       onEmitInvoice(issued);
       setAmountPaidInput('');
       setMobileSheetOpen(false);
-    }, 1450);
+
+      const successMessage = 'Factura aprobada. CUFE: ' + cufe;
+      setEmitAlert({ type: 'success', message: successMessage });
+    } catch {
+      setDianStep(0);
+      const errorMessage = 'Error de conexión con el servidor';
+      setEmitAlert({ type: 'error', message: errorMessage });
+      onToast('error', errorMessage);
+    } finally {
+      setIsEmittingFactura(false);
+    }
   };
 
   const handleSaveDraftClick = () => {
@@ -1553,25 +1611,31 @@ export function NuevaFacturaView({
           </div>
         </div>
 
-        {/* Main CTA: Giant 60px COBRAR Y EMITIR FACTURA + "Más opciones" (⋮) menu */}
+        {/* Main CTA: Botón azul "Emitir factura electrónica" + "Más opciones" (⋮) menu */}
         <div className="relative flex items-stretch gap-2">
           <button
             type="button"
-            onClick={handleTriggerEmit}
-            disabled={!canEmit}
+            onClick={handleEmitirFactura}
+            disabled={!canEmit || isEmittingFactura}
             title={
               !canEmit
                 ? 'No tienes permisos para esta acción'
-                : 'Cobrar y emitir factura electrónica ante la DIAN'
+                : 'Emitir factura electrónica ante la DIAN'
             }
             className={`flex-1 min-h-[60px] py-3 px-4 rounded-xl text-white text-base font-extrabold tracking-wide inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-              !canEmit
+              !canEmit || isEmittingFactura
                 ? 'bg-slate-300 cursor-not-allowed'
                 : 'bg-[#1E5EFF] hover:bg-[#164BE0]'
             }`}
           >
-            <Send size={20} className="shrink-0" />
-            <span>COBRAR Y EMITIR FACTURA</span>
+            {isEmittingFactura ? (
+              <Loader2 size={20} className="shrink-0 animate-spin" />
+            ) : (
+              <Send size={20} className="shrink-0" />
+            )}
+            <span>
+              {isEmittingFactura ? 'Emitiendo factura...' : 'Emitir factura electrónica'}
+            </span>
           </button>
 
           <button
@@ -2160,6 +2224,13 @@ export function NuevaFacturaView({
 
             {dianResultStatus === 'Aceptada' && emittedInvoicePreview && (
               <div className="mt-4 pt-4 border-t border-slate-200 space-y-3">
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-[#ECFDF3] border border-[#ABEFC6] text-[#027A48] text-xs font-bold break-all"
+                >
+                  Factura aprobada. CUFE: {emittedInvoicePreview.cufe}
+                </div>
+
                 <div className="p-3 rounded-xl bg-[#F7F9FC] border border-slate-200 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-bold text-[#0A2540]">
@@ -2241,6 +2312,41 @@ export function NuevaFacturaView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Alerta de error de conexión con el servidor */}
+      {emitAlert?.type === 'error' && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="emit-error-alert-title"
+        >
+          <div className="bg-white rounded-xl border border-[#FECDCA] shadow-2xl max-w-sm w-full p-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#FEF3F2] text-[#F04438] flex items-center justify-center shrink-0">
+                <AlertCircle size={20} />
+              </div>
+              <div className="min-w-0">
+                <h3 id="emit-error-alert-title" className="text-base font-bold text-[#0A2540]">
+                  Error de emisión
+                </h3>
+                <p className="text-sm font-semibold text-[#B42318] mt-1">
+                  {emitAlert.message}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setEmitAlert(null)}
+                className="px-4 py-2 rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-bold"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         </div>
       )}

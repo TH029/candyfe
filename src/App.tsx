@@ -481,7 +481,7 @@ export default function App() {
       newInvoice.offlineQueued ? 'warning' : 'success',
       newInvoice.offlineQueued
         ? `Sin conexión: ${newInvoice.number} guardada en cola de envío DIAN`
-        : 'Factura electrónica emitida correctamente'
+        : `Factura aprobada. CUFE: ${newInvoice.cufe}`
     );
   };
 
