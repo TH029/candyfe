@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "MISELANEA Y PAPELERIA CANDYFE — POS",
+  "short_name": "CandyFe POS",
+  "description": "Sistema POS interno, inventario con factor de conversión, comprobantes de venta y cierre de caja para MISELANEA Y PAPELERIA CANDYFE (No responsable de IVA, Código 49).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "es-CO",
+  "dir": "ltr",
+  "theme_color": "#0A2540",
+  "background_color": "#0A2540",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

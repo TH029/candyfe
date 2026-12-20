@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="CandyFe POS">
+  <rect width="512" height="512" rx="112" fill="#0A2540" />
+  <rect x="88" y="88" width="336" height="336" rx="72" fill="#1E5EFF" />
+  <path
+    d="M170 166h172l20 60c0 21-16 38-36 38-13 0-24-7-30-17-6 10-17 17-30 17s-24-7-30-17c-6 10-17 17-30 17-20 0-36-17-36-38l20-60Z"
+    fill="#FFFFFF"
+  />
+  <path
+    d="M180 278h18v58h116v-58h18v76H180v-76Z"
+    fill="#FFFFFF"
+  />
+  <rect x="234" y="294" width="44" height="60" rx="6" fill="#FFFFFF" />
+</svg>

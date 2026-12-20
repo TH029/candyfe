@@ -25,6 +25,7 @@ import {
 } from '../../types/pos';
 import { formatCOP } from '../../utils/formatters';
 import { formatTicketNumber, isStockLow } from '../../utils/posLogic';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface PosShellProps {
   config: ConfiguracionNegocio;
@@ -304,6 +305,7 @@ export function PosShell({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton />
             {/* Critical Stock Bell Dropdown */}
             <div className="relative">
               <button
