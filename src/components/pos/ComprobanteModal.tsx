@@ -1,0 +1,254 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Printer, ReceiptText, X } from 'lucide-react';
+import { ConfiguracionNegocio, VentaInterna } from '../../types/pos';
+import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
+import { formatTicketNumber } from '../../utils/posLogic';
+
+interface ComprobanteModalProps {
+  venta: VentaInterna;
+  config: ConfiguracionNegocio;
+  autoPrint?: boolean;
+  onClose: () => void;
+  onNewSale?: () => void;
+}
+
+export function ComprobanteModal({
+  venta,
+  config,
+  autoPrint = false,
+  onClose,
+  onNewSale,
+}: ComprobanteModalProps) {
+  const [formato, setFormato] = useState<'80mm' | '58mm' | 'carta'>('80mm');
+  const hasAutoPrintedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!autoPrint) return;
+    if (hasAutoPrintedRef.current === venta.id) return;
+    hasAutoPrintedRef.current = venta.id;
+
+    const timer = window.setTimeout(() => {
+      window.print();
+    }, 250);
+
+    return () => window.clearTimeout(timer);
+  }, [autoPrint, venta.id]);
+
+  const widthClass =
+    formato === '58mm'
+      ? 'max-w-[260px] text-[11px] print-format-58mm'
+      : formato === '80mm'
+        ? 'max-w-[430px] text-xs print-format-80mm'
+        : 'max-w-[680px] text-sm print-format-carta';
+
+  return (
+    <div
+      className="print-modal-root fixed inset-0 z-50 bg-[#0A2540]/55 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="comprobante-modal-title"
+    >
+      <div className="print-modal-card bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Toolbar (hidden on print) */}
+        <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 no-print shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <ReceiptText size={18} className="text-[#1E5EFF] shrink-0" />
+            <h2
+              id="comprobante-modal-title"
+              className="text-sm font-bold text-[#0A2540] truncate"
+            >
+              Comprobante interno · {formatTicketNumber(venta.numeroTicket)}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+              {(['80mm', '58mm', 'carta'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setFormato(fmt)}
+                  className={`px-2.5 py-1 rounded-md font-semibold uppercase whitespace-nowrap ${
+                    formato === fmt
+                      ? 'bg-white text-[#1E5EFF] shadow-xs'
+                      : 'text-slate-600 hover:text-[#0A2540]'
+                  }`}
+                >
+                  {fmt}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar comprobante"
+              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Printable Ticket Content */}
+        <div className="print-ticket-scroll flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 bg-slate-100 flex justify-center">
+          <div
+            data-testid="comprobante-imprimible"
+            className={`print-ticket-container w-full ${widthClass} bg-white border border-slate-300 shadow-sm p-4 text-[#111827] font-mono leading-snug h-fit`}
+          >
+            {/* Fixed Business Header */}
+            <div className="text-center border-b border-dashed border-slate-400 pb-3 space-y-0.5">
+              <p className="font-bold text-sm tracking-tight uppercase">
+                {config.nombreComercial}
+              </p>
+              <p className="font-medium">
+                {config.propietaria} — NIT: {config.nit}
+              </p>
+              <p>{config.direccion}</p>
+              <p className="font-bold pt-0.5">No responsable de IVA</p>
+            </div>
+
+            {/* Receipt Title & Consecutive Number */}
+            <div className="text-center py-2.5 border-b border-dashed border-slate-400">
+              <p className="font-extrabold text-sm tracking-wide">
+                COMPROBANTE DE VENTA
+              </p>
+              <p className="font-bold tabular-nums mt-0.5">
+                {formatTicketNumber(venta.numeroTicket)}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Fecha: {formatDateTimeCO(venta.fecha)}
+              </p>
+            </div>
+
+            {/* Customer & Payment Metadata */}
+            <div className="py-2.5 border-b border-dashed border-slate-400 space-y-0.5 text-[11px]">
+              <p>
+                <strong>Cliente:</strong> {venta.clienteNombre}
+              </p>
+              {venta.clienteDocumento && (
+                <p>
+                  <strong>Doc/NIT:</strong> {venta.clienteDocumento}
+                </p>
+              )}
+              <p>
+                <strong>Atiende:</strong> {venta.atendidoPor}
+              </p>
+              <p>
+                <strong>Pago:</strong> {venta.metodoPago}
+              </p>
+              {venta.estado === 'Anulada' && (
+                <p className="text-[#B42318] font-bold pt-1">
+                  *** COMPROBANTE ANULADO ***
+                </p>
+              )}
+            </div>
+
+            {/* Detail Table (NO IVA) */}
+            <table className="w-full my-3 border-collapse">
+              <thead>
+                <tr className="border-b border-slate-400 text-left text-[11px]">
+                  <th className="py-1 pr-1 font-bold w-10 whitespace-nowrap">Cant.</th>
+                  <th className="py-1 pr-1 font-bold">Descripción</th>
+                  <th className="py-1 pr-1 font-bold text-right whitespace-nowrap">V. Unit.</th>
+                  <th className="py-1 font-bold text-right whitespace-nowrap">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-dotted divide-slate-300">
+                {venta.items.map((item, idx) => (
+                  <tr key={`${item.productId}-${idx}`} className="align-top">
+                    <td className="py-1.5 pr-1 tabular-nums">{item.cantidad}</td>
+                    <td className="py-1.5 pr-1 break-words">{item.descripcion}</td>
+                    <td className="py-1.5 pr-1 text-right tabular-nums whitespace-nowrap">
+                      {formatCOP(item.valorUnitario)}
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums font-semibold whitespace-nowrap">
+                      {formatCOP(item.subtotal)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {/* Totals (NO IVA) */}
+            <div className="border-t border-b border-dashed border-slate-400 py-2.5 space-y-1">
+              <div className="flex items-center justify-between text-sm font-extrabold">
+                <span>TOTAL A PAGAR</span>
+                <span className="tabular-nums">{formatCOP(venta.totalPagar)}</span>
+              </div>
+              {venta.metodoPago === 'Efectivo' && (
+                <>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span>Recibido en efectivo</span>
+                    <span className="tabular-nums">{formatCOP(venta.montoRecibido)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span>Vueltas</span>
+                    <span className="tabular-nums">{formatCOP(venta.vueltas)}</span>
+                  </div>
+                </>
+              )}
+              {venta.metodoPago === 'Fiado' && (
+                <p className="text-[11px] font-semibold text-slate-700 pt-0.5">
+                  Registrado como saldo fiado / crédito interno.
+                </p>
+              )}
+            </div>
+
+            {venta.observaciones && (
+              <p className="mt-2.5 text-[11px] text-slate-700">
+                <strong>Nota:</strong> {venta.observaciones}
+              </p>
+            )}
+
+            {/* Espacio reservado para sello húmedo y firma física */}
+            <div
+              data-testid="recuadro-sello-firma"
+              className="print-stamp-box mt-4 rounded-sm flex flex-col justify-end items-center px-2 py-1.5 text-center"
+            >
+              <span className="text-[9px] leading-tight font-sans font-semibold text-slate-600">
+                Sello / Firma — {config.nombreComercial}
+              </span>
+            </div>
+
+            {/* Mandatory Legal Footer */}
+            <div className="mt-3 pt-2.5 border-t border-slate-300 text-center text-[10px] leading-relaxed text-slate-700 space-y-1.5">
+              <p>{config.leyendaPieTicket}</p>
+              <p className="font-bold pt-0.5">¡Gracias por su compra!</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Actions Footer */}
+        <div className="px-3.5 py-2.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 no-print shrink-0">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+          >
+            <Printer size={16} />
+            <span>Imprimir tirilla</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            {onNewSale && (
+              <button
+                type="button"
+                onClick={onNewSale}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-sm font-bold whitespace-nowrap"
+              >
+                Nueva venta
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-sm font-semibold text-slate-700 whitespace-nowrap"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

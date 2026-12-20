@@ -1,6 +1,6 @@
 {
   "name": "CandyFe Papelería",
-  "description": "Sistema de control de ventas, inventario y facturación electrónica DIAN para CandyFe Papelería en Colombia.",
+  "description": "Sistema POS interno de ventas, inventario con factor de conversión, cierre de caja y fiados para MISELANEA Y PAPELERIA CANDYFE (Código 49 - No responsable de IVA).",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

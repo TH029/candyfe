@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,39 +10,19 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
-interface FacturarItemPayload {
+interface VentaItemPayload {
   productId?: string;
-  name?: string;
-  sku?: string;
-  quantity?: number;
-  unitPrice?: number;
-  ivaRate?: number;
+  descripcion?: string;
+  cantidad?: number;
+  valorUnitario?: number;
 }
 
-interface FacturarRequestBody {
-  numeroFactura?: string;
-  establecimiento?: {
-    nit?: string;
-    nombre?: string;
-  };
-  cliente?: {
-    name?: string;
-    documentType?: string;
-    documentNumber?: string;
-  };
-  productos?: FacturarItemPayload[];
-  items?: FacturarItemPayload[];
-  subtotal?: number;
-  iva?: number;
-  total?: number;
-  metodoPago?: string;
-}
-
-function buildDianCufe(seed: string): string {
-  return crypto
-    .createHash('sha384')
-    .update(`${seed}-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`)
-    .digest('hex');
+interface VentaRequestBody {
+  numeroTicket?: number;
+  clienteNombre?: string;
+  metodoPago?: 'Efectivo' | 'Transferencia' | 'Fiado';
+  items?: VentaItemPayload[];
+  montoRecibido?: number;
 }
 
 async function startServer() {
@@ -54,7 +33,7 @@ async function startServer() {
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.header('Access-Control-Allow-Headers', 'Content-Type');
     if (req.method === 'OPTIONS') {
       res.sendStatus(204);
       return;
@@ -62,33 +41,51 @@ async function startServer() {
     next();
   });
 
-  app.post('/api/facturar', (req: Request, res: Response) => {
-    const body = (req.body || {}) as FacturarRequestBody;
-    const productos = Array.isArray(body.productos)
-      ? body.productos
-      : Array.isArray(body.items)
-        ? body.items
-        : [];
+  app.get('/api/salud', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      establecimiento: 'MISELANEA Y PAPELERIA CANDYFE',
+      regimen: 'Código 49 - No responsable de IVA',
+      fecha: new Date().toISOString(),
+    });
+  });
 
-    if (productos.length === 0) {
+  // Registro interno de venta — SIN IVA y SIN integración DIAN
+  app.post('/api/ventas', (req: Request, res: Response) => {
+    const body = (req.body || {}) as VentaRequestBody;
+    const items = Array.isArray(body.items) ? body.items : [];
+
+    if (items.length === 0) {
       res.status(400).json({
         ok: false,
-        error: 'Debes enviar al menos un producto para emitir la factura electrónica.',
+        error: 'Agrega al menos un producto para registrar la venta.',
       });
       return;
     }
 
-    const numeroFactura = body.numeroFactura || `FE-${Math.floor(100000 + Math.random() * 900000)}`;
-    const nit = body.establecimiento?.nit || '901.482.310-7';
-    const total = typeof body.total === 'number' ? body.total : 0;
-    const cufe = buildDianCufe(`${numeroFactura}|${nit}|${total}|${productos.length}`);
+    const total = items.reduce((sum, item) => {
+      const qty = Math.max(0, Number(item.cantidad) || 0);
+      const unit = Math.max(0, Math.round(Number(item.valorUnitario) || 0));
+      return sum + Math.round(qty * unit);
+    }, 0);
+
+    const numeroTicket = Number(body.numeroTicket) || 126;
+    const ticketFormateado = `Ticket #${String(numeroTicket).padStart(6, '0')}`;
+    const metodoPago = body.metodoPago || 'Efectivo';
+    const montoRecibido =
+      metodoPago === 'Efectivo' ? Math.max(0, Math.round(Number(body.montoRecibido) || 0)) : total;
+    const vueltas = metodoPago === 'Efectivo' ? Math.max(0, montoRecibido - total) : 0;
 
     res.status(200).json({
       ok: true,
-      estado: 'Aceptada',
-      numeroFactura,
-      cufe,
-      fechaEmision: new Date().toISOString(),
+      numeroTicket,
+      ticketFormateado,
+      metodoPago,
+      total,
+      montoRecibido,
+      vueltas,
+      fechaVenta: new Date().toISOString(),
+      nota: 'Comprobante interno de control. No discrimina IVA ni constituye factura electrónica.',
     });
   });
 
@@ -112,11 +109,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CandyFe server listening on http://0.0.0.0:${PORT}`);
+    console.log(`CandyFe POS interno activo en http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start CandyFe server:', err);
+  console.error('Error iniciando el servidor de CandyFe:', err);
   process.exit(1);
 });
