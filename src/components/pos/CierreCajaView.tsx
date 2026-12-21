@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Download, Plus } from 'lucide-react';
+import { Calculator, Download, Lock, Plus, Trash2, X } from 'lucide-react';
 import {
   AbonoFiado,
   CierreCaja,
@@ -14,6 +14,12 @@ import {
   calculateCashCloseSummary,
   getTodayLocalKey,
 } from '../../utils/posLogic';
+import {
+  getRemainingLockoutSeconds,
+  PinLockoutState,
+  registerFailedPinAttempt,
+  verifyPinAgainstHash,
+} from '../../utils/pinSecurity';
 
 interface CierreCajaViewProps {
   config: ConfiguracionNegocio;
@@ -23,7 +29,9 @@ interface CierreCajaViewProps {
   abonos: AbonoFiado[];
   cierres: CierreCaja[];
   cerradoPor: string;
+  allowedPinHashes: string[];
   onAddGasto: (gasto: GastoMenor) => void;
+  onDeleteGasto: (gastoId: string) => void;
   onGuardarCierre: (cierre: CierreCaja) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
@@ -36,7 +44,9 @@ export function CierreCajaView({
   abonos,
   cierres,
   cerradoPor,
+  allowedPinHashes,
   onAddGasto,
+  onDeleteGasto,
   onGuardarCierre,
   onNotify,
 }: CierreCajaViewProps) {
@@ -49,6 +59,79 @@ export function CierreCajaView({
   const [gConcepto, setGConcepto] = useState('');
   const [gCategoria, setGCategoria] = useState('Insumos del local');
   const [gMonto, setGMonto] = useState('');
+
+  // Modal seguro para eliminar gasto menor con PIN de Propietaria / Administrador
+  const [gastoAEliminar, setGastoAEliminar] = useState<GastoMenor | null>(null);
+  const [deletePin, setDeletePin] = useState('');
+  const [deletePinError, setDeletePinError] = useState('');
+  const [deleteLockout, setDeleteLockout] = useState<PinLockoutState>({
+    failedAttempts: 0,
+    lockedUntil: 0,
+  });
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+
+  const openDeleteGastoModal = (gasto: GastoMenor) => {
+    setGastoAEliminar(gasto);
+    setDeletePin('');
+    setDeletePinError('');
+  };
+
+  const closeDeleteGastoModal = () => {
+    setGastoAEliminar(null);
+    setDeletePin('');
+    setDeletePinError('');
+  };
+
+  const handleConfirmDeleteGasto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gastoAEliminar) return;
+
+    const remaining = getRemainingLockoutSeconds(deleteLockout);
+    if (remaining > 0) {
+      setDeletePinError(`Demasiados intentos fallidos. Espera ${remaining} s e intenta de nuevo.`);
+      return;
+    }
+
+    if (!/^\d{4}$/.test(deletePin)) {
+      setDeletePinError('Ingresa un PIN numérico de 4 dígitos.');
+      return;
+    }
+
+    if (allowedPinHashes.length === 0) {
+      setDeletePinError('No hay un PIN de Propietaria / Administrador configurado.');
+      return;
+    }
+
+    setIsVerifyingPin(true);
+    try {
+      let valid = false;
+      for (const hash of allowedPinHashes) {
+        if (await verifyPinAgainstHash(deletePin, hash)) {
+          valid = true;
+          break;
+        }
+      }
+
+      if (!valid) {
+        const nextLock = registerFailedPinAttempt(deleteLockout);
+        setDeleteLockout(nextLock);
+        const secs = getRemainingLockoutSeconds(nextLock);
+        setDeletePin('');
+        setDeletePinError(
+          secs > 0
+            ? `PIN incorrecto. Bloqueado por ${secs} segundos.`
+            : 'PIN de Propietaria / Administrador incorrecto.'
+        );
+        return;
+      }
+
+      setDeleteLockout({ failedAttempts: 0, lockedUntil: 0 });
+      onDeleteGasto(gastoAEliminar.id);
+      closeDeleteGastoModal();
+    } finally {
+      setIsVerifyingPin(false);
+    }
+  };
 
   const baseNum = Math.max(0, Math.round(Number(baseInicialStr) || 0));
   const contadoNum =
@@ -333,16 +416,27 @@ export function CierreCajaView({
               </p>
             ) : (
               gastos.map((g) => (
-                <div key={g.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                  <div className="min-w-0">
+                <div key={g.id} className="py-2.5 flex items-center justify-between gap-2.5 text-sm">
+                  <div className="min-w-0 flex-1">
                     <p className="font-semibold text-[#0A2540] truncate">{g.concepto}</p>
                     <p className="text-xs text-slate-500">
                       {g.categoria} · {formatDateTimeCO(g.fecha)}
                     </p>
                   </div>
-                  <span className="font-bold text-[#B42318] tabular-nums whitespace-nowrap">
-                    -{formatCOP(g.monto)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-bold text-[#B42318] tabular-nums whitespace-nowrap">
+                      -{formatCOP(g.monto)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openDeleteGastoModal(g)}
+                      aria-label="Eliminar gasto"
+                      title="Eliminar gasto"
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-[#FEF3F2] hover:border-[#FECDCA] text-slate-500 hover:text-[#B42318] transition-colors"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -382,6 +476,98 @@ export function CierreCajaView({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Modal: Confirmar eliminación de gasto menor con PIN */}
+      {gastoAEliminar && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="eliminar-gasto-title"
+        >
+          <form
+            onSubmit={handleConfirmDeleteGasto}
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-sm max-h-[90vh] overflow-y-auto"
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock size={16} className="text-[#B42318]" />
+                <h3 id="eliminar-gasto-title" className="text-sm font-bold text-[#0A2540]">
+                  Eliminar gasto menor
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteGastoModal}
+                aria-label="Cancelar eliminación de gasto"
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-600"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-sm">
+              <div className="rounded-lg bg-[#FEF3F2] border border-[#FECDCA] p-3 space-y-1">
+                <p className="font-bold text-[#0A2540] break-words">{gastoAEliminar.concepto}</p>
+                <p className="text-xs text-slate-600">
+                  {gastoAEliminar.categoria} · {formatDateTimeCO(gastoAEliminar.fecha)}
+                </p>
+                <p className="text-base font-extrabold text-[#B42318] tabular-nums">
+                  -{formatCOP(gastoAEliminar.monto)}
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="delete-gasto-pin"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  PIN de Propietaria / Administrador (4 dígitos)
+                </label>
+                <input
+                  id="delete-gasto-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  autoFocus
+                  value={deletePin}
+                  onChange={(e) => {
+                    setDeletePin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    if (deletePinError) setDeletePinError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-center text-lg font-bold tracking-[0.4em] tabular-nums focus:border-[#1E5EFF] focus:outline-none"
+                />
+                {deletePinError && (
+                  <p className="mt-1.5 text-xs font-semibold text-[#B42318]">{deletePinError}</p>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Solo se eliminará este gasto y se recalculará el efectivo esperado en caja al instante.
+              </p>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeDeleteGastoModal}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isVerifyingPin}
+                className="px-3.5 py-2 rounded-lg bg-[#B42318] hover:bg-[#912018] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Trash2 size={14} />
+                <span>{isVerifyingPin ? 'Verificando...' : 'Confirmar y eliminar'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

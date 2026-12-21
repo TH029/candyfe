@@ -451,21 +451,80 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     activo: true,
     updatedAt: nowIso,
   },
+  {
+    id: 'prod-sobre-manila-c',
+    codigoBarras: '',
+    sku: 'SOB-MAN-C',
+    nombre: 'Sobre Manila Tamaño Carta',
+    categoria: 'Oficina y Archivo',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Paquete',
+    unidadVenta: 'Unidad',
+    factorConversion: 50,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 500,
+    stockActual: 0,
+    stockMinimo: 10,
+    esServicio: false,
+    precioVariable: false,
+    activo: true,
+    updatedAt: nowIso,
+  },
+  {
+    id: 'prod-sobre-manila-o',
+    codigoBarras: '',
+    sku: 'SOB-MAN-O',
+    nombre: 'Sobre Manila Tamaño Oficio',
+    categoria: 'Oficina y Archivo',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Paquete',
+    unidadVenta: 'Unidad',
+    factorConversion: 50,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 600,
+    stockActual: 0,
+    stockMinimo: 10,
+    esServicio: false,
+    precioVariable: false,
+    activo: true,
+    updatedAt: nowIso,
+  },
 ];
 
 export const SERVICIOS_BASE_SKUS = ['IMP-BN-C', 'IMP-BN-O', 'IMP-COLOR', 'IMP-TAB'] as const;
+export const SOBRES_BASE_SKUS = ['SOB-MAN-C', 'SOB-MAN-O'] as const;
+export const CATALOGO_BASE_SKUS = [...SERVICIOS_BASE_SKUS, ...SOBRES_BASE_SKUS] as const;
+
+const normalizeSkuKey = (sku?: string) => (sku || '').replace(/\s+/g, '').toUpperCase();
 
 /**
  * Asegura que los 4 servicios base existan en el catálogo sin duplicarlos si ya fueron creados.
  */
 export function ensureBaseServices(lista: ProductoInterno[]): ProductoInterno[] {
-  const existingSkus = new Set(lista.map((p) => (p.sku || '').trim().toUpperCase()));
+  const existingSkus = new Set(lista.map((p) => normalizeSkuKey(p.sku)));
   const missing = SEED_PRODUCTOS.filter(
     (p) =>
       p.esServicio &&
-      (SERVICIOS_BASE_SKUS as readonly string[]).includes(p.sku.toUpperCase()) &&
-      !existingSkus.has(p.sku.toUpperCase())
+      (SERVICIOS_BASE_SKUS as readonly string[]).includes(normalizeSkuKey(p.sku)) &&
+      !existingSkus.has(normalizeSkuKey(p.sku))
   );
+  if (missing.length === 0) return lista;
+  return [...lista, ...missing];
+}
+
+/**
+ * Asegura de forma no destructiva que los 4 servicios base y los 2 sobres manila existan
+ * en el catálogo sin duplicar ni sobrescribir precios/stock existentes.
+ */
+export function ensureBaseCatalogItems(lista: ProductoInterno[]): ProductoInterno[] {
+  const existingSkus = new Set(lista.map((p) => normalizeSkuKey(p.sku)));
+  const missing = SEED_PRODUCTOS.filter((p) => {
+    const skuKey = normalizeSkuKey(p.sku);
+    return (
+      (CATALOGO_BASE_SKUS as readonly string[]).includes(skuKey) &&
+      !existingSkus.has(skuKey)
+    );
+  });
   if (missing.length === 0) return lista;
   return [...lista, ...missing];
 }
@@ -557,27 +616,8 @@ export const SEED_COMPRAS: CompraProveedor[] = [
   },
 ];
 
-export const SEED_GASTOS: GastoMenor[] = [
-  {
-    id: 'gst-1',
-    fecha: todayIsoAt(11, 5),
-    concepto: 'Bolsas plásticas y rollo de papel térmico 80 mm',
-    categoria: 'Insumos del local',
-    monto: 12000,
-    referencia: 'Caja menor #04',
-  },
-];
+export const SEED_GASTOS: GastoMenor[] = [];
 
-export const SEED_ABONOS: AbonoFiado[] = [
-  {
-    id: 'abn-1',
-    clienteId: 'cli-1',
-    clienteNombre: 'Marta Lucía Herrera',
-    fecha: todayIsoAt(9, 50),
-    monto: 10000,
-    metodoPago: 'Efectivo',
-    nota: 'Abono parcial a saldo escolar',
-  },
-];
+export const SEED_ABONOS: AbonoFiado[] = [];
 
 export const SEED_CIERRES: CierreCaja[] = [];

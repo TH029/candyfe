@@ -18,7 +18,7 @@ import {
 } from './types/pos';
 import {
   DEFAULT_CONFIG_NEGOCIO,
-  ensureBaseServices,
+  ensureBaseCatalogItems,
   LEYENDA_PIE_TICKET_ANTERIOR,
   LEYENDA_PIE_TICKET_OBLIGATORIA,
   SEED_ABONOS,
@@ -172,7 +172,7 @@ export default function App() {
   });
 
   const [productos, setProductos] = useState<ProductoInterno[]>(() =>
-    ensureBaseServices(loadState(KEYS.productos, SEED_PRODUCTOS)).map((p) => {
+    ensureBaseCatalogItems(loadState(KEYS.productos, SEED_PRODUCTOS)).map((p) => {
       if (p.imagenId) return p;
       const isBaseService = ['IMP-BN-C', 'IMP-BN-O', 'IMP-COLOR', 'IMP-TAB'].includes(
         (p.sku || '').trim().toUpperCase()
@@ -499,6 +499,11 @@ export default function App() {
     notify('success', 'Gasto menor registrado.');
   };
 
+  const handleDeleteGasto = (gastoId: string) => {
+    setGastos((prev) => prev.filter((g) => g.id !== gastoId));
+    notify('info', 'Gasto menor eliminado y cuadre recalculado.');
+  };
+
   const handleGuardarCierre = (cierre: CierreCaja) => {
     setCierres((prev) => [cierre, ...prev.filter((c) => c.fecha !== cierre.fecha)]);
     notify('success', `Cierre de caja del ${cierre.fecha} guardado.`);
@@ -641,7 +646,7 @@ export default function App() {
       clearProductoFotos();
       setProductoFotos({});
       setConfig(DEFAULT_CONFIG_NEGOCIO);
-      setProductos(ensureBaseServices(SEED_PRODUCTOS));
+      setProductos(ensureBaseCatalogItems(SEED_PRODUCTOS));
       setProveedores(SEED_PROVEEDORES);
       setClientes(SEED_CLIENTES);
       setVentas(SEED_VENTAS);
@@ -810,7 +815,18 @@ export default function App() {
               abonos={abonos}
               cierres={cierres}
               cerradoPor={currentUser.nombre}
+              allowedPinHashes={Array.from(
+                new Set(
+                  [
+                    config.pinMenuHash,
+                    ...operadores
+                      .filter((op) => op.activo && op.rol === 'Propietaria')
+                      .map((op) => op.pinHash),
+                  ].filter((h): h is string => isValidPinHash(h))
+                )
+              )}
               onAddGasto={handleAddGasto}
+              onDeleteGasto={handleDeleteGasto}
               onGuardarCierre={handleGuardarCierre}
               onNotify={notify}
             />

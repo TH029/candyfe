@@ -12,6 +12,18 @@ interface ComprobanteModalProps {
   onNewSale?: () => void;
 }
 
+const DYNAMIC_PAGE_STYLE_ID = 'candyfe-dynamic-page';
+
+function buildDynamicPageCss(formato: '80mm' | '58mm' | 'carta'): string {
+  if (formato === '58mm') {
+    return '@page { size: 58mm auto; margin: 0; }';
+  }
+  if (formato === '80mm') {
+    return '@page { size: 80mm auto; margin: 0; }';
+  }
+  return '@page { size: letter portrait; margin: 12mm; }';
+}
+
 export function ComprobanteModal({
   venta,
   config,
@@ -21,6 +33,27 @@ export function ComprobanteModal({
 }: ComprobanteModalProps) {
   const [formato, setFormato] = useState<'80mm' | '58mm' | 'carta'>('80mm');
   const hasAutoPrintedRef = useRef<string | null>(null);
+
+  // Inyecta y reemplaza un único <style id="candyfe-dynamic-page"> para @page según formato
+  useEffect(() => {
+    let styleEl = document.getElementById(DYNAMIC_PAGE_STYLE_ID) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = DYNAMIC_PAGE_STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = buildDynamicPageCss(formato);
+  }, [formato]);
+
+  // Limpia el <style> dinámico al desmontar el modal para no acumular reglas en Electron/Chromium
+  useEffect(() => {
+    return () => {
+      const styleEl = document.getElementById(DYNAMIC_PAGE_STYLE_ID);
+      if (styleEl && styleEl.parentNode) {
+        styleEl.parentNode.removeChild(styleEl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!autoPrint) return;
@@ -36,10 +69,17 @@ export function ComprobanteModal({
 
   const widthClass =
     formato === '58mm'
-      ? 'max-w-[260px] text-[11px] print-format-58mm'
+      ? 'max-w-[235px] text-[10.5px] print-format-58mm'
       : formato === '80mm'
-        ? 'max-w-[430px] text-xs print-format-80mm'
-        : 'max-w-[680px] text-sm print-format-carta';
+        ? 'max-w-[360px] text-xs print-format-80mm'
+        : 'max-w-[640px] text-sm print-format-carta';
+
+  const printTipText =
+    formato === '58mm'
+      ? 'Impresora POS-58 · tamaño 58 x 297mm (o 58 x 210mm para recibos cortos) · márgenes: Ninguno · desmarca Encabezados y pies de página.'
+      : formato === '80mm'
+        ? 'Impresora térmica 80 mm · márgenes: Ninguno · desmarca Encabezados y pies de página.'
+        : 'Elige una impresora de hojas o Guardar como PDF · tamaño: Carta / Letter · desmarca Encabezados y pies de página.';
 
   return (
     <div
@@ -61,20 +101,30 @@ export function ComprobanteModal({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-              {(['80mm', '58mm', 'carta'] as const).map((fmt) => (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <div
+              role="group"
+              aria-label="Formato de impresión"
+              className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]"
+            >
+              {(
+                [
+                  { id: '58mm', label: 'Térmico 58 mm' },
+                  { id: '80mm', label: 'Térmico 80 mm' },
+                  { id: 'carta', label: 'Tamaño Carta' },
+                ] as const
+              ).map((fmt) => (
                 <button
-                  key={fmt}
+                  key={fmt.id}
                   type="button"
-                  onClick={() => setFormato(fmt)}
-                  className={`px-2.5 py-1 rounded-md font-semibold uppercase whitespace-nowrap ${
-                    formato === fmt
+                  onClick={() => setFormato(fmt.id)}
+                  className={`px-2 py-1 rounded-md font-semibold whitespace-nowrap ${
+                    formato === fmt.id
                       ? 'bg-white text-[#1E5EFF] shadow-xs'
                       : 'text-slate-600 hover:text-[#0A2540]'
                   }`}
                 >
-                  {fmt}
+                  {fmt.label}
                 </button>
               ))}
             </div>
@@ -226,34 +276,40 @@ export function ComprobanteModal({
           </div>
         </div>
 
-        {/* Actions Footer */}
-        <div className="px-3.5 py-2.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 no-print shrink-0">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap"
-          >
-            <Printer size={16} />
-            <span>Imprimir tirilla</span>
-          </button>
+        {/* Actions Footer (hidden on print) */}
+        <div className="px-3.5 py-2.5 border-t border-slate-200 bg-white space-y-2 no-print print:hidden shrink-0">
+          <p className="text-[11px] leading-snug text-slate-600 bg-[#F7F9FC] border border-slate-200 rounded-lg px-2.5 py-1.5">
+            <strong className="text-[#0A2540]">Ajuste en Windows:</strong> {printTipText}
+          </p>
 
-          <div className="flex items-center gap-2">
-            {onNewSale && (
-              <button
-                type="button"
-                onClick={onNewSale}
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-sm font-bold whitespace-nowrap"
-              >
-                Nueva venta
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-sm font-semibold text-slate-700 whitespace-nowrap"
+              onClick={() => window.print()}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap"
             >
-              Cerrar
+              <Printer size={16} />
+              <span>Imprimir tirilla</span>
             </button>
+
+            <div className="flex items-center gap-2">
+              {onNewSale && (
+                <button
+                  type="button"
+                  onClick={onNewSale}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-sm font-bold whitespace-nowrap"
+                >
+                  Nueva venta
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-sm font-semibold text-slate-700 whitespace-nowrap"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
         </div>
       </div>
