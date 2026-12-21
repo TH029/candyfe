@@ -148,4 +148,28 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+
+  .print-ticket-footer {
+    margin-top: 6px !important;
+    padding-top: 5px !important;
+    text-align: center !important;
+    line-height: 1.25 !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-ticket-container.print-format-80mm .print-ticket-footer {
+    font-size: 9.5px !important;
+  }
+
+  .print-ticket-container.print-format-58mm .print-ticket-footer {
+    font-size: 8.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  .print-ticket-container.print-format-carta .print-ticket-footer {
+    font-size: 10.5px !important;
+  }
 }

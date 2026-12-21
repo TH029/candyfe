@@ -19,6 +19,8 @@ import {
 import {
   DEFAULT_CONFIG_NEGOCIO,
   ensureBaseServices,
+  LEYENDA_PIE_TICKET_ANTERIOR,
+  LEYENDA_PIE_TICKET_OBLIGATORIA,
   SEED_ABONOS,
   SEED_CIERRES,
   SEED_CLIENTES,
@@ -158,6 +160,13 @@ export default function App() {
     };
     if (!isValidPinHash(merged.pinMenuHash) && migratedOwnerHash) {
       merged.pinMenuHash = migratedOwnerHash;
+    }
+    const normalizeText = (value?: string) => (value || '').replace(/\s+/g, ' ').trim();
+    if (
+      !normalizeText(merged.leyendaPieTicket) ||
+      normalizeText(merged.leyendaPieTicket) === normalizeText(LEYENDA_PIE_TICKET_ANTERIOR)
+    ) {
+      merged.leyendaPieTicket = LEYENDA_PIE_TICKET_OBLIGATORIA;
     }
     return merged;
   });

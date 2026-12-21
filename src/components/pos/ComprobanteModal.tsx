@@ -211,10 +211,18 @@ export function ComprobanteModal({
             </div>
 
             {/* Mandatory Legal Footer */}
-            <div className="mt-3 pt-2.5 border-t border-slate-300 text-center text-[10px] leading-relaxed text-slate-700 space-y-1.5">
-              <p>{config.leyendaPieTicket}</p>
-              <p className="font-bold pt-0.5">¡Gracias por su compra!</p>
-            </div>
+            {(() => {
+              const rawFooter = (config.leyendaPieTicket || '').trim();
+              const includesGracias = /¡?\s*gracias por su compra\s*!?/i.test(rawFooter);
+              return (
+                <div className="print-ticket-footer mt-2.5 pt-2 border-t border-slate-300 text-center text-[10px] leading-tight text-slate-700 space-y-1 break-words">
+                  <p className="whitespace-pre-line break-words">{rawFooter}</p>
+                  {!includesGracias && (
+                    <p className="font-bold pt-0.5">¡Gracias por su compra!</p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
 

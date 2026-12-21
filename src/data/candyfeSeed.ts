@@ -31,8 +31,11 @@ export const CATEGORIAS_PRODUCTO: CategoriaProducto[] = [
   'Impresión y Copias',
 ];
 
-export const LEYENDA_PIE_TICKET_OBLIGATORIA =
+export const LEYENDA_PIE_TICKET_ANTERIOR =
   'Documento informativo de control interno. No constituye factura electrónica ni documento equivalente válido como soporte de costos o deducciones ante la DIAN. No discrimina IVA.';
+
+export const LEYENDA_PIE_TICKET_OBLIGATORIA =
+  'Documento informativo de control interno. No constituye factura electrónica ni documento equivalente. Por sí solo no es soporte de costos o deducciones ante la DIAN. No discrimina IVA.';
 
 export const ALERTA_DOCUMENTO_SOPORTE =
   '¿El cliente es empresa y pide factura? Entregue este comprobante + copia del RUT (código 49) para que ellos generen el Documento Soporte.';
