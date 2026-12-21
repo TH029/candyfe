@@ -334,6 +334,12 @@
     line-height: 1.22 !important;
   }
 
+  .print-portal-sheet.print-portal-58mm:has(.print-calib-58mm) {
+    width: 50mm !important;
+    max-width: 50mm !important;
+    padding: 1mm 0 !important;
+  }
+
   .print-portal-sheet.print-portal-80mm {
     width: 72mm !important;
     max-width: 72mm !important;
@@ -360,6 +366,13 @@
 
 /* Tamaño de texto grande opcional (no afecta impresión) */
 @media screen {
+  .print-portal-sheet.print-portal-58mm:has(.print-calib-58mm) {
+    width: 50mm;
+    max-width: 50mm;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
   html.candyfe-text-lg {
     font-size: 112.5%;
   }

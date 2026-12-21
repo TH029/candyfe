@@ -1023,7 +1023,8 @@ export function calculateTimerCharge(params: {
 export function calculateArqueoTotal(counts: Record<string, number>): number {
   let total = 0;
   for (const [denom, qty] of Object.entries(counts)) {
-    const d = Math.max(0, Number(denom) || 0);
+    const normalizedDenom = denom.replace(/^[BM]:/i, '');
+    const d = Math.max(0, Number(normalizedDenom) || 0);
     const q = Math.max(0, Math.floor(Number(qty) || 0));
     total += d * q;
   }

@@ -655,47 +655,53 @@ export function CierreCajaView({
                       <div>
                         <p className="font-bold text-slate-500 uppercase text-[10px] mb-1">Billetes</p>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                          {DENOMINACIONES_BILLETES_COP.map((d) => (
-                            <label key={d} className="flex items-center justify-between gap-1 border border-slate-200 rounded-md px-2 py-1">
-                              <span className="font-mono text-[11px]">{formatCOP(d)}</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={arqueoCounts[String(d)] || ''}
-                                onChange={(e) =>
-                                  setArqueoCounts((prev) => ({
-                                    ...prev,
-                                    [String(d)]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                  }))
-                                }
-                                placeholder="0"
-                                className="w-12 text-right font-bold tabular-nums focus:outline-none"
-                              />
-                            </label>
-                          ))}
+                          {DENOMINACIONES_BILLETES_COP.map((d) => {
+                            const key = `B:${d}`;
+                            return (
+                              <label key={key} className="flex items-center justify-between gap-1 border border-slate-200 rounded-md px-2 py-1">
+                                <span className="font-mono text-[11px]">{formatCOP(d)}</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={arqueoCounts[key] || ''}
+                                  onChange={(e) =>
+                                    setArqueoCounts((prev) => ({
+                                      ...prev,
+                                      [key]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-12 text-right font-bold tabular-nums focus:outline-none"
+                                />
+                              </label>
+                            );
+                          })}
                         </div>
                       </div>
                       <div>
                         <p className="font-bold text-slate-500 uppercase text-[10px] mb-1">Monedas</p>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                          {DENOMINACIONES_MONEDAS_COP.map((d) => (
-                            <label key={`m-${d}`} className="flex items-center justify-between gap-1 border border-slate-200 rounded-md px-2 py-1">
-                              <span className="font-mono text-[11px]">{formatCOP(d)}</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={arqueoCounts[String(d)] || ''}
-                                onChange={(e) =>
-                                  setArqueoCounts((prev) => ({
-                                    ...prev,
-                                    [String(d)]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                  }))
-                                }
-                                placeholder="0"
-                                className="w-12 text-right font-bold tabular-nums focus:outline-none"
-                              />
-                            </label>
-                          ))}
+                          {DENOMINACIONES_MONEDAS_COP.map((d) => {
+                            const key = `M:${d}`;
+                            return (
+                              <label key={key} className="flex items-center justify-between gap-1 border border-slate-200 rounded-md px-2 py-1">
+                                <span className="font-mono text-[11px]">{formatCOP(d)}</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={arqueoCounts[key] || ''}
+                                  onChange={(e) =>
+                                    setArqueoCounts((prev) => ({
+                                      ...prev,
+                                      [key]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                    }))
+                                  }
+                                  placeholder="0"
+                                  className="w-12 text-right font-bold tabular-nums focus:outline-none"
+                                />
+                              </label>
+                            );
+                          })}
                         </div>
                       </div>
                       <div className="flex items-center justify-between pt-1.5 border-t border-slate-100">

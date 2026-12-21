@@ -1177,12 +1177,12 @@ export function ConfigNegocioView({
           onClose={() => setShowCalibTicket(false)}
           tip="Verifica en papel que las marcas 48 mm y 50 mm no se recorten."
         >
-          <div className="space-y-1.5 text-center text-[9.5px] py-1">
+          <div className="print-calib-58mm space-y-1.5 text-center text-[9.5px] py-1">
             <p className="font-bold">CALIBRACIÓN POS-58</p>
-            <div className="border-x-2 border-black py-0.5 mx-auto" style={{ width: '48mm' }}>
+            <div className="box-border border-x-2 border-black py-0.5 mx-auto" style={{ width: '48mm' }}>
               |←── 48 mm útil ──→|
             </div>
-            <div className="border-x-2 border-dashed border-black py-0.5 mx-auto" style={{ width: '50mm' }}>
+            <div className="box-border border-x-2 border-dashed border-black py-0.5 mx-auto" style={{ width: '50mm' }}>
               |←── 50 mm máx ──→|
             </div>
             <p className="text-[8.5px]">Fin de prueba (~3 cm)</p>

@@ -742,6 +742,11 @@ test('parseCopyPageRanges, calculateCopyJobTotal, calculateTimerCharge, and calc
   assert.deepEqual(timer, { minutos: 12, cobroCop: 500 });
 
   assert.equal(calculateArqueoTotal({ '50000': 2, '10000': 3, '500': 4 }), 132000);
+  assert.equal(calculateArqueoTotal({ 'B:1000': 2, 'M:1000': 3 }), 5000);
+  assert.equal(
+    calculateArqueoTotal({ 'B:50000': 2, 'B:1000': 2, 'M:1000': 3, 'M:500': 4 }),
+    107000
+  );
 });
 
 test('parseAndDiffInventoryCsv, getDormantProducts, and getExpirationStatus', () => {

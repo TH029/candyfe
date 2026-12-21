@@ -328,6 +328,9 @@ export function ComprobanteModal({
               data-testid="recuadro-sello-firma"
               className="print-stamp-box mt-4 rounded-sm flex flex-col justify-end items-center px-2 py-1.5 text-center"
             >
+              <span className="text-[9px] leading-tight font-sans font-bold text-slate-700">
+                {config.propietaria || 'Candelaria Pérez García'}
+              </span>
               <span className="text-[9px] leading-tight font-sans font-semibold text-slate-600">
                 Sello / Firma — {config.nombreComercial}
               </span>
