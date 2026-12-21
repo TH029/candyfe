@@ -2,7 +2,10 @@ import {
   AbonoFiado,
   CarritoItem,
   CompraProveedor,
+  EstadoPedido,
   GastoMenor,
+  PedidoLlegada,
+  ProductoInterno,
   VentaInterna,
 } from '../types/pos';
 
@@ -315,8 +318,79 @@ export function buildAccountingCsv(params: {
   return '\uFEFF' + lines.join('\r\n');
 }
 
-export function isStockLow(stockActual: number, stockMinimo: number): boolean {
+export function isStockLow(
+  stockActual: number,
+  stockMinimo: number,
+  esServicio?: boolean
+): boolean {
+  if (esServicio) return false;
   return stockActual <= stockMinimo;
+}
+
+/**
+ * Valida si un SKU (código interno) ya está ocupado por otro artículo (sin distinguir mayúsculas).
+ */
+export function isSkuTaken(
+  productos: ProductoInterno[],
+  candidateSku: string,
+  excludeProductId?: string
+): boolean {
+  const normalized = candidateSku.trim().toUpperCase();
+  if (!normalized) return false;
+  return productos.some(
+    (p) => p.id !== excludeProductId && (p.sku || '').trim().toUpperCase() === normalized
+  );
+}
+
+/**
+ * Genera un código SKU interno automático único cuando el usuario deja el campo vacío.
+ */
+export function generateUniqueSku(productos: ProductoInterno[], esServicio = false): string {
+  const prefix = esServicio ? 'SRV' : 'ART';
+  const existing = new Set(productos.map((p) => (p.sku || '').trim().toUpperCase()));
+  for (let i = 1; i < 9999; i++) {
+    const candidate = `${prefix}-${String(i).padStart(3, '0')}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${prefix}-${Date.now().toString().slice(-5)}`;
+}
+
+/**
+ * Valida un precio unitario editado manualmente en el carrito: entero mayor a $0.
+ */
+export function parseEditableUnitPrice(raw: string): number | null {
+  const digits = String(raw ?? '').replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const num = Number(digits);
+  if (!Number.isInteger(num) || num <= 0) return null;
+  return num;
+}
+
+/**
+ * Filtra pedidos/llegadas por estado, fecha (YYYY-MM-DD) y texto libre.
+ */
+export function filterPedidos(
+  pedidos: PedidoLlegada[],
+  filtros: {
+    estado?: 'Todos' | EstadoPedido;
+    fecha?: string;
+    busqueda?: string;
+  }
+): PedidoLlegada[] {
+  const estado = filtros.estado || 'Todos';
+  const fecha = (filtros.fecha || '').trim();
+  const q = (filtros.busqueda || '').trim().toLowerCase();
+
+  return pedidos.filter((p) => {
+    if (estado !== 'Todos' && p.estado !== estado) return false;
+    if (fecha && !p.fechaHoraLlegada.startsWith(fecha)) return false;
+    if (!q) return true;
+    return (
+      p.proveedor.toLowerCase().includes(q) ||
+      p.productosNotas.toLowerCase().includes(q) ||
+      p.creadoPor.toLowerCase().includes(q)
+    );
+  });
 }
 
 /**

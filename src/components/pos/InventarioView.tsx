@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
   Edit3,
+  ImagePlus,
+  Loader2,
   Package,
   Plus,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -16,24 +19,39 @@ import {
 } from '../../types/pos';
 import { CATEGORIAS_PRODUCTO } from '../../data/candyfeSeed';
 import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
+import { compressProductImage } from '../../utils/imageUtils';
 import {
   calculatePurchaseConversion,
   calculateUnitMargin,
   calculateWeightedAverageCost,
+  generateUniqueSku,
+  isSkuTaken,
   isStockLow,
 } from '../../utils/posLogic';
+import { ProductoAvatar, resolveProductoPhotoSrc } from './ProductoAvatar';
+
+export type ProductoFotoAction =
+  | { type: 'keep' }
+  | { type: 'set'; dataUrl: string }
+  | { type: 'remove' };
 
 interface InventarioViewProps {
   productos: ProductoInterno[];
+  productoFotos: Record<string, string>;
   proveedores: Proveedor[];
   compras: CompraProveedor[];
-  onSaveProducto: (prod: ProductoInterno) => void;
+  onSaveProducto: (
+    prod: ProductoInterno,
+    fotoAction: ProductoFotoAction,
+    previousImagenId?: string
+  ) => void;
   onRegistrarCompra: (compra: CompraProveedor, nuevoCostoPromedio: number) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
 export function InventarioView({
   productos,
+  productoFotos,
   proveedores,
   compras,
   onSaveProducto,
@@ -69,16 +87,30 @@ export function InventarioView({
   const [pPrecioVenta, setPPrecioVenta] = useState('0');
   const [pStock, setPStock] = useState('0');
   const [pMinStock, setPMinStock] = useState('6');
+  const [pEsServicio, setPEsServicio] = useState(false);
+  const [pPrecioVariable, setPPrecioVariable] = useState(false);
+  const [pendingFoto, setPendingFoto] = useState<
+    { type: 'keep' } | { type: 'set'; dataUrl: string; approxKb: number } | { type: 'remove' }
+  >({ type: 'keep' });
+  const [isProcessingFoto, setIsProcessingFoto] = useState(false);
+  const fotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const productosFisicos = useMemo(
+    () => productos.filter((p) => !p.esServicio),
+    [productos]
+  );
 
   const lowCount = useMemo(
-    () => productos.filter((p) => p.activo && isStockLow(p.stockActual, p.stockMinimo)).length,
+    () =>
+      productos.filter((p) => p.activo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio))
+        .length,
     [productos]
   );
 
   const filtered = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return productos.filter((p) => {
-      if (soloBajoStock && !isStockLow(p.stockActual, p.stockMinimo)) return false;
+      if (soloBajoStock && !isStockLow(p.stockActual, p.stockMinimo, p.esServicio)) return false;
       if (!q) return true;
       return (
         p.nombre.toLowerCase().includes(q) ||
@@ -105,8 +137,11 @@ export function InventarioView({
     : conversionPreview.costoUnitarioConIva;
 
   const openCompraForProduct = (prod?: ProductoInterno) => {
-    const target = prod || productos[0];
-    if (!target) return;
+    const target = prod && !prod.esServicio ? prod : productosFisicos[0];
+    if (!target) {
+      onNotify('warning', 'Crea primero un producto físico para registrar compras.');
+      return;
+    }
     setCompraProdId(target.id);
     setCompraProvId(target.proveedorId || proveedores[0]?.id || '');
     setCompraRef('');
@@ -182,11 +217,13 @@ export function InventarioView({
       setPPrecioVenta(String(prod.precioVentaFinal));
       setPStock(String(prod.stockActual));
       setPMinStock(String(prod.stockMinimo));
+      setPEsServicio(Boolean(prod.esServicio));
+      setPPrecioVariable(Boolean(prod.precioVariable));
     } else {
       setEditingProd(null);
       setPNombre('');
-      setPSku(`SKU-${Math.floor(100 + Math.random() * 899)}`);
-      setPBarcode(`7701234${Math.floor(10000 + Math.random() * 89999)}`);
+      setPSku('');
+      setPBarcode('');
       setPCat('Escritura y Marcadores');
       setPProv(proveedores[0]?.id || '');
       setPUnidadCompra('Caja');
@@ -196,8 +233,41 @@ export function InventarioView({
       setPPrecioVenta('0');
       setPStock('0');
       setPMinStock('6');
+      setPEsServicio(false);
+      setPPrecioVariable(false);
     }
+    setPendingFoto({ type: 'keep' });
+    setIsProcessingFoto(false);
+    if (fotoInputRef.current) fotoInputRef.current.value = '';
     setProdModalOpen(true);
+  };
+
+  const handleSelectFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsProcessingFoto(true);
+    try {
+      const compressed = await compressProductImage(file, 480, 0.75);
+      setPendingFoto({
+        type: 'set',
+        dataUrl: compressed.dataUrl,
+        approxKb: compressed.approxKb,
+      });
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'No se pudo procesar la foto seleccionada.'
+      );
+    } finally {
+      setIsProcessingFoto(false);
+    }
+  };
+
+  const handleRemoveFoto = () => {
+    setPendingFoto({ type: 'remove' });
+    if (fotoInputRef.current) fotoInputRef.current.value = '';
   };
 
   const handleSaveProdForm = (e: React.FormEvent) => {
@@ -206,32 +276,85 @@ export function InventarioView({
       onNotify('error', 'El nombre del artículo debe tener al menos 3 caracteres.');
       return;
     }
+    const skuInput = pSku.trim().toUpperCase();
+    if (skuInput && isSkuTaken(productos, skuInput, editingProd?.id)) {
+      onNotify(
+        'error',
+        `Ya existe otro artículo con el SKU "${skuInput}". Escribe un código único o déjalo vacío para generarlo automático.`
+      );
+      return;
+    }
     const precio = Math.round(Number(pPrecioVenta) || 0);
     if (precio <= 0) {
       onNotify('error', 'El precio de venta final debe ser mayor a 0.');
       return;
     }
+    const finalSku = skuInput || generateUniqueSku(productos, pEsServicio);
+    const prodId = editingProd?.id || `${pEsServicio ? 'srv' : 'prod'}-${Date.now()}`;
+    const prevImagenId = editingProd?.imagenId;
+
+    const fotoAction: ProductoFotoAction =
+      pendingFoto.type === 'set'
+        ? { type: 'set', dataUrl: pendingFoto.dataUrl }
+        : pendingFoto.type === 'remove'
+          ? { type: 'remove' }
+          : { type: 'keep' };
+
+    const nextImagenId =
+      fotoAction.type === 'set'
+        ? `prodimg-${prodId}-${Date.now()}`
+        : fotoAction.type === 'remove'
+          ? undefined
+          : editingProd?.imagenId;
+
+    const nextImagen =
+      fotoAction.type === 'set' || fotoAction.type === 'remove'
+        ? undefined
+        : editingProd?.imagen;
+
     const prod: ProductoInterno = {
-      id: editingProd?.id || `prod-${Date.now()}`,
+      id: prodId,
       nombre: pNombre.trim(),
-      sku: pSku.trim().toUpperCase(),
+      sku: finalSku,
       codigoBarras: pBarcode.trim(),
       categoria: pCat,
       proveedorId: pProv,
-      unidadCompra: pUnidadCompra.trim() || 'Caja',
-      unidadVenta: pUnidadVenta.trim() || 'Unidad',
-      factorConversion: Math.max(1, Math.floor(Number(pFactor) || 1)),
+      unidadCompra: pEsServicio ? 'Servicio' : pUnidadCompra.trim() || 'Caja',
+      unidadVenta: pUnidadVenta.trim() || (pEsServicio ? 'Servicio' : 'Unidad'),
+      factorConversion: pEsServicio ? 1 : Math.max(1, Math.floor(Number(pFactor) || 1)),
       costoUnitarioConIva: Math.max(0, Math.round(Number(pCostoUnit) || 0)),
       precioVentaFinal: precio,
-      stockActual: Math.max(0, Number(pStock) || 0),
-      stockMinimo: Math.max(0, Number(pMinStock) || 0),
-      imagen: editingProd?.imagen,
+      stockActual: pEsServicio ? 0 : Math.max(0, Number(pStock) || 0),
+      stockMinimo: pEsServicio ? 0 : Math.max(0, Number(pMinStock) || 0),
+      esServicio: pEsServicio,
+      precioVariable: pPrecioVariable,
+      imagen: nextImagen,
+      imagenId: nextImagenId,
       activo: true,
       updatedAt: new Date().toISOString(),
     };
-    onSaveProducto(prod);
+    onSaveProducto(prod, fotoAction, prevImagenId);
     setProdModalOpen(false);
   };
+
+  const previewProd = {
+    id: editingProd?.id || 'nuevo-preview',
+    sku: pSku.trim() || editingProd?.sku || '',
+    nombre: pNombre.trim() || editingProd?.nombre || 'Nuevo artículo',
+    categoria: pCat,
+    imagen: editingProd?.imagen,
+    imagenId: editingProd?.imagenId,
+    esServicio: pEsServicio,
+  };
+  const previewOverride =
+    pendingFoto.type === 'set'
+      ? pendingFoto.dataUrl
+      : pendingFoto.type === 'remove'
+        ? null
+        : undefined;
+  const hasVisibleFoto = Boolean(
+    resolveProductoPhotoSrc(previewProd, productoFotos, previewOverride)
+  );
 
   return (
     <div className="w-full p-3 lg:p-4 space-y-3.5">
@@ -322,7 +445,7 @@ export function InventarioView({
                   <tr>
                     <th className="py-2 px-3">Artículo</th>
                     <th className="py-2 px-3">Conversión</th>
-                    <th className="py-2 px-3 text-right">Costo unit. (IVA incl.)</th>
+                    <th className="py-2 px-3 text-right">Costo unitario de compra</th>
                     <th className="py-2 px-3 text-right">Precio final</th>
                     <th className="py-2 px-3 text-right">Margen</th>
                     <th className="py-2 px-3 text-right">Stock</th>
@@ -331,49 +454,93 @@ export function InventarioView({
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {filtered.map((p) => {
-                    const low = isStockLow(p.stockActual, p.stockMinimo);
+                    const low = isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
                     const margin = calculateUnitMargin(p.precioVentaFinal, p.costoUnitarioConIva);
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
-                          <p className="font-bold text-[#0A2540]">{p.nombre}</p>
-                          <p className="text-[11px] text-slate-500 font-mono">
-                            {p.sku} · {p.codigoBarras}
-                          </p>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-[#F7F9FC]">
+                              <ProductoAvatar
+                                producto={p}
+                                fotosMap={productoFotos}
+                                variant="table"
+                                muted={!p.esServicio && p.stockActual <= 0}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center flex-wrap gap-1.5">
+                                <p className="font-bold text-[#0A2540]">{p.nombre}</p>
+                                {p.esServicio && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#EAF1FF] text-[#1E5EFF] text-[10px] font-bold">
+                                    Servicio
+                                  </span>
+                                )}
+                                {p.precioVariable && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#FFFAEB] text-[#B54708] text-[10px] font-bold">
+                                    Precio variable
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 font-mono">
+                                {p.sku || '—'}
+                                {p.codigoBarras ? ` · ${p.codigoBarras}` : ''}
+                              </p>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-2 px-3 text-xs text-slate-700 whitespace-nowrap">
-                          1 {p.unidadCompra} ={' '}
-                          <strong className="tabular-nums">{p.factorConversion}</strong>{' '}
-                          {p.unidadVenta}(s)
+                          {p.esServicio ? (
+                            <span className="text-slate-500 italic">No descuenta stock</span>
+                          ) : (
+                            <>
+                              1 {p.unidadCompra} ={' '}
+                              <strong className="tabular-nums">{p.factorConversion}</strong>{' '}
+                              {p.unidadVenta}(s)
+                            </>
+                          )}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                          {formatCOP(p.costoUnitarioConIva)}
+                          {p.esServicio ? '—' : formatCOP(p.costoUnitarioConIva)}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
                           {formatCOP(p.precioVentaFinal)}
+                          {p.precioVariable ? '*' : ''}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums text-xs text-[#027A48] font-semibold whitespace-nowrap">
-                          {formatCOP(margin.gananciaPesos)} ({margin.margenPorcentaje}%)
+                          {p.esServicio
+                            ? '—'
+                            : `${formatCOP(margin.gananciaPesos)} (${margin.margenPorcentaje}%)`}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
-                          <span
-                            className={`font-bold ${
-                              p.stockActual <= 0 || low ? 'text-[#B42318]' : 'text-[#0A2540]'
-                            }`}
-                          >
-                            {p.stockActual}
-                          </span>
-                          <span className="text-xs text-slate-400"> / mín {p.stockMinimo}</span>
+                          {p.esServicio ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[11px] font-bold">
+                              Servicio
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`font-bold ${
+                                  p.stockActual <= 0 || low ? 'text-[#B42318]' : 'text-[#0A2540]'
+                                }`}
+                              >
+                                {p.stockActual}
+                              </span>
+                              <span className="text-xs text-slate-400"> / mín {p.stockMinimo}</span>
+                            </>
+                          )}
                         </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openCompraForProduct(p)}
-                              className="px-2 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
-                            >
-                              + Ingresar {p.unidadCompra}
-                            </button>
+                            {!p.esServicio && (
+                              <button
+                                type="button"
+                                onClick={() => openCompraForProduct(p)}
+                                className="px-2 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
+                              >
+                                + Ingresar {p.unidadCompra}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openProdModal(p)}
@@ -486,7 +653,7 @@ export function InventarioView({
                   }}
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm"
                 >
-                  {productos.map((p) => (
+                  {productosFisicos.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.nombre} ({p.unidadCompra} x{p.factorConversion})
                     </option>
@@ -648,6 +815,63 @@ export function InventarioView({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3 text-sm">
+              {/* Foto opcional del artículo o tarjeta visual distintiva */}
+              <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200">
+                <div className="w-16 h-16 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-white">
+                  <ProductoAvatar
+                    producto={previewProd}
+                    fotosMap={productoFotos}
+                    overrideSrc={previewOverride}
+                    variant="preview"
+                  />
+                </div>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0A2540]">Foto del artículo (opcional)</p>
+                    <p className="text-[11px] text-slate-500 leading-snug">
+                      {pendingFoto.type === 'set'
+                        ? `Lista para guardar (~${pendingFoto.approxKb} KB, se guarda al confirmar).`
+                        : pendingFoto.type === 'remove'
+                          ? 'Se quitará la foto al guardar y se mostrará el ícono distintivo.'
+                          : 'PNG, JPG o WEBP. Si no subes foto, tendrá su propia tarjeta con ícono y color.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <input
+                      ref={fotoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleSelectFoto}
+                      className="hidden"
+                      aria-label="Seleccionar foto del artículo"
+                    />
+                    <button
+                      type="button"
+                      disabled={isProcessingFoto}
+                      onClick={() => fotoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-bold disabled:opacity-60"
+                    >
+                      {isProcessingFoto ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <ImagePlus size={13} />
+                      )}
+                      <span>{isProcessingFoto ? 'Procesando...' : 'Subir foto'}</span>
+                    </button>
+                    {hasVisibleFoto && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveFoto}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-[#FEF3F2] hover:border-[#FECDCA] hover:text-[#B42318] text-slate-700 text-xs font-semibold"
+                      >
+                        <Trash2 size={13} />
+                        <span>Quitar foto</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nombre *</label>
                 <input
@@ -659,25 +883,85 @@ export function InventarioView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">SKU</label>
+                  <label
+                    htmlFor="prod-sku"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    SKU (Código interno)
+                  </label>
                   <input
+                    id="prod-sku"
                     type="text"
                     value={pSku}
                     onChange={(e) => setPSku(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono"
+                    placeholder="Ej: CUA-100C, ESF-AZUL, IMP-COLOR"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono placeholder:text-slate-400"
                   />
+                  <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                    Código corto interno para identificar el producto o servicio (ej: CUA-100C, ESF-AZUL, IMP-COLOR). Opcional: si lo dejas vacío, se genera automático.
+                  </p>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Código de barras</label>
+                  <label
+                    htmlFor="prod-barcode"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Código de barras
+                  </label>
                   <input
+                    id="prod-barcode"
                     type="text"
                     value={pBarcode}
                     onChange={(e) => setPBarcode(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono"
+                    placeholder="Ej: 770123400001"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono placeholder:text-slate-400"
                   />
+                  <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                    Opcional: número del empaque / escáner
+                  </p>
                 </div>
+              </div>
+
+              {/* Tipo: Servicio & Precio variable */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200">
+                <label className="flex items-start gap-2 text-xs font-semibold text-[#0A2540] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pEsServicio}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setPEsServicio(next);
+                      if (next) {
+                        setPCat('Impresión y Copias');
+                        setPUnidadVenta('Impresión');
+                      }
+                    }}
+                    className="mt-0.5 w-4 h-4 accent-[#1E5EFF]"
+                  />
+                  <span>
+                    Es un servicio
+                    <span className="block font-normal text-[11px] text-slate-500">
+                      Nunca descuenta stock ni se marca agotado
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 text-xs font-semibold text-[#0A2540] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pPrecioVariable}
+                    onChange={(e) => setPPrecioVariable(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#1E5EFF]"
+                  />
+                  <span>
+                    Precio variable
+                    <span className="block font-normal text-[11px] text-slate-500">
+                      Muestra botones rápidos en el carrito ($600 / $800 / $1.000)
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -711,48 +995,51 @@ export function InventarioView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Und. compra</label>
-                  <input
-                    type="text"
-                    value={pUnidadCompra}
-                    onChange={(e) => setPUnidadCompra(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300"
-                  />
+              {!pEsServicio && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Und. compra</label>
+                    <input
+                      type="text"
+                      value={pUnidadCompra}
+                      onChange={(e) => setPUnidadCompra(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Und. venta</label>
+                    <input
+                      type="text"
+                      value={pUnidadVenta}
+                      onChange={(e) => setPUnidadVenta(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Factor conv.</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pFactor}
+                      onChange={(e) => setPFactor(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Und. venta</label>
-                  <input
-                    type="text"
-                    value={pUnidadVenta}
-                    onChange={(e) => setPUnidadVenta(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Factor conv.</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={pFactor}
-                    onChange={(e) => setPFactor(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
-                  />
-                </div>
-              </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Costo unit. (IVA incluido)
+                    Costo unitario de compra
                   </label>
                   <input
                     type="number"
                     min={0}
+                    disabled={pEsServicio}
                     value={pCostoUnit}
                     onChange={(e) => setPCostoUnit(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
                 <div>
@@ -770,28 +1057,30 @@ export function InventarioView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Stock actual</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={pStock}
-                    onChange={(e) => setPStock(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
-                  />
+              {!pEsServicio && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Stock actual</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pStock}
+                      onChange={(e) => setPStock(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Stock mínimo</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pMinStock}
+                      onChange={(e) => setPMinStock(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Stock mínimo</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={pMinStock}
-                    onChange={(e) => setPMinStock(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
-                  />
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">

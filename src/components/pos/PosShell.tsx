@@ -13,6 +13,7 @@ import {
   Settings,
   ShoppingCart,
   Store,
+  Truck,
   UserCog,
   Users,
   X,
@@ -36,15 +37,21 @@ interface PosShellProps {
   productos: ProductoInterno[];
   cartCount: number;
   lowStockCount: number;
+  pendingPedidosCount: number;
+  protectedSections: PosNavSection[];
+  menuUnlocked: boolean;
+  onLockMenu: () => void;
+  onQuickAvatarChange: () => void;
   children: React.ReactNode;
 }
 
-const NAV_ITEMS: Array<{
+export const NAV_ITEMS: Array<{
   id: PosNavSection;
   label: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
 }> = [
   { id: 'caja', label: 'Caja y Ventas', icon: ShoppingCart },
+  { id: 'pedidos', label: 'Pedidos', icon: Truck },
   { id: 'comprobantes', label: 'Historial / Auditoría', icon: ReceiptText },
   { id: 'inventario', label: 'Inventario', icon: Package },
   { id: 'cierre', label: 'Cierre de caja', icon: Calculator },
@@ -62,15 +69,20 @@ export function PosShell({
   productos,
   cartCount,
   lowStockCount,
+  pendingPedidosCount,
+  protectedSections,
+  menuUnlocked,
+  onLockMenu,
+  onQuickAvatarChange,
   children,
 }: PosShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showAlertsDropdown, setShowAlertsDropdown] = useState(false);
 
-  const activeProducts = productos.filter((p) => p.activo);
+  const activeProducts = productos.filter((p) => p.activo && !p.esServicio);
   const criticalList = activeProducts.filter((p) =>
-    isStockLow(p.stockActual, p.stockMinimo)
+    isStockLow(p.stockActual, p.stockMinimo, p.esServicio)
   );
   const disponiblesCount = activeProducts.filter((p) => p.stockActual > 0).length;
   const userInitial = (currentUser.nombre.trim()[0] || 'C').toUpperCase();
@@ -131,22 +143,29 @@ export function PosShell({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeNav === item.id;
+          const isLocked = protectedSections.includes(item.id) && !menuUnlocked;
           const showBadge =
             (item.id === 'caja' && cartCount > 0) ||
-            (item.id === 'inventario' && lowStockCount > 0);
-          const badgeVal = item.id === 'caja' ? cartCount : lowStockCount;
+            (item.id === 'inventario' && lowStockCount > 0) ||
+            (item.id === 'pedidos' && pendingPedidosCount > 0);
+          const badgeVal =
+            item.id === 'caja'
+              ? cartCount
+              : item.id === 'pedidos'
+                ? pendingPedidosCount
+                : lowStockCount;
 
           return (
             <button
               key={item.id}
               type="button"
-              title={isCollapsed ? item.label : undefined}
+              title={isCollapsed ? `${item.label}${isLocked ? ' (protegido)' : ''}` : undefined}
               onClick={() => {
                 onSelectNav(item.id);
                 setMobileMenuOpen(false);
               }}
               className={`relative w-full flex items-center ${
-                isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-2.5 py-2'
+                isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between gap-1.5 px-2.5 py-2'
               } rounded-xl text-left text-[13px] font-medium transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-[#1E5EFF] text-white shadow-sm font-semibold'
@@ -157,22 +176,35 @@ export function PosShell({
                 <Icon size={16} className="shrink-0" />
                 {!isCollapsed && <span className="truncate">{item.label}</span>}
               </span>
-              {!isCollapsed &&
-                (showBadge ? (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full tabular-nums shrink-0 ${
-                      item.id === 'inventario'
-                        ? 'bg-[#FEF3F2] text-[#B42318]'
-                        : 'bg-white text-[#1E5EFF]'
-                    }`}
-                  >
-                    {badgeVal}
-                  </span>
-                ) : item.id === 'operadores' && currentUser.rol !== 'Propietaria' ? (
-                  <Lock size={12} className="text-blue-200/80 shrink-0" />
-                ) : null)}
+              {!isCollapsed && (
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  {showBadge && (
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full tabular-nums shrink-0 ${
+                        item.id === 'inventario'
+                          ? 'bg-[#FEF3F2] text-[#B42318]'
+                          : item.id === 'pedidos'
+                            ? 'bg-[#FFFAEB] text-[#B54708]'
+                            : 'bg-white text-[#1E5EFF]'
+                      }`}
+                    >
+                      {badgeVal}
+                    </span>
+                  )}
+                  {isLocked && (
+                    <Lock
+                      size={12}
+                      aria-label="Sección protegida con PIN"
+                      className={active ? 'text-white/90' : 'text-blue-200/80'}
+                    />
+                  )}
+                </span>
+              )}
               {isCollapsed && showBadge && (
                 <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#F04438]" />
+              )}
+              {isCollapsed && !showBadge && isLocked && (
+                <Lock size={9} className="absolute bottom-1 right-1 text-blue-200/80" />
               )}
             </button>
           );
@@ -195,6 +227,22 @@ export function PosShell({
               <p className="text-blue-200/80">No responsable de IVA</p>
             </div>
           </>
+        )}
+        {menuUnlocked && (
+          <button
+            type="button"
+            title="Bloquear menú administrativo"
+            onClick={() => {
+              onLockMenu();
+              setMobileMenuOpen(false);
+            }}
+            className={`w-full flex items-center justify-center gap-1.5 ${
+              isCollapsed ? 'p-2' : 'px-2.5 py-1.5'
+            } rounded-lg bg-[#1E5EFF]/25 hover:bg-[#1E5EFF]/40 text-blue-100 text-xs font-bold transition-colors`}
+          >
+            <Lock size={13} />
+            {!isCollapsed && <span>Bloquear menú</span>}
+          </button>
         )}
         <button
           type="button"
@@ -374,7 +422,13 @@ export function PosShell({
 
             {/* Operador activo en sesión */}
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-              <div className="w-8 h-8 rounded-full bg-[#EAF1FF] border border-[#DCE6FA] text-[#1E5EFF] font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+              <button
+                type="button"
+                onClick={onQuickAvatarChange}
+                title="Cambiar foto de perfil"
+                aria-label="Cambiar foto de perfil del usuario activo"
+                className="w-8 h-8 rounded-full bg-[#EAF1FF] border border-[#DCE6FA] hover:ring-2 hover:ring-[#1E5EFF] text-[#1E5EFF] font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden transition-shadow"
+              >
                 {currentUser.avatar ? (
                   <img
                     src={currentUser.avatar}
@@ -384,7 +438,7 @@ export function PosShell({
                 ) : (
                   userInitial
                 )}
-              </div>
+              </button>
               <div className="hidden sm:flex flex-col min-w-0 leading-tight">
                 <span className="text-xs font-bold text-[#0A2540] truncate max-w-[160px]">
                   {currentUser.nombre}

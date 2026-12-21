@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   Copy,
   Download,
+  KeyRound,
   Lock,
   RotateCcw,
   Save,
@@ -11,14 +13,20 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ConfiguracionNegocio, UsuarioInterno } from '../../types/pos';
+import { BloqueoModo, ConfiguracionNegocio, UsuarioInterno } from '../../types/pos';
 import schemaSql from '../../../database/schema.sql?raw';
+import { compressAvatarSquare } from '../../utils/imageUtils';
+import { deleteOperadorAvatar, saveOperadorAvatar } from '../../utils/indexedDb';
+import { hashPin, verifyPinAgainstHash } from '../../utils/pinSecurity';
+import { isValidPin4 } from '../../utils/posLogic';
 
 interface ConfigNegocioViewProps {
   config: ConfiguracionNegocio;
   currentUser: UsuarioInterno;
   operadores: UsuarioInterno[];
+  initialTab?: 'datos' | 'seguridad' | 'sql' | 'reinicio';
   onSaveConfig: (next: ConfiguracionNegocio) => void;
+  onUpdateUserAvatar: (userId: string, dataUrl: string | null) => void;
   onExportCsv: () => void;
   onExportJson: () => void;
   onResetData: (mode: 'ventas' | 'todo') => void;
@@ -29,15 +37,27 @@ export function ConfigNegocioView({
   config,
   currentUser,
   operadores,
+  initialTab = 'datos',
   onSaveConfig,
+  onUpdateUserAvatar,
   onExportCsv,
   onExportJson,
   onResetData,
   onNotify,
 }: ConfigNegocioViewProps) {
-  const [tab, setTab] = useState<'datos' | 'sql' | 'reinicio'>('datos');
+  const [tab, setTab] = useState<'datos' | 'seguridad' | 'sql' | 'reinicio'>(initialTab);
   const [form, setForm] = useState<ConfiguracionNegocio>(config);
   const [copied, setCopied] = useState(false);
+
+  // Menu PIN change form
+  const [currentMenuPin, setCurrentMenuPin] = useState('');
+  const [newMenuPin, setNewMenuPin] = useState('');
+  const [confirmMenuPin, setConfirmMenuPin] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  // Quick avatar upload
+  const [avatarLoading, setAvatarLoading] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   // Danger zone confirmation modal state
   const [resetMode, setResetMode] = useState<'ventas' | 'todo' | null>(null);
@@ -45,9 +65,9 @@ export function ConfigNegocioView({
   const [confirmWord, setConfirmWord] = useState('');
   const [modalError, setModalError] = useState('');
 
-  const ownerPins = operadores
-    .filter((o) => o.rol === 'Propietaria' && o.activo)
-    .map((o) => o.pin);
+  const ownerHashes = operadores
+    .filter((o) => o.rol === 'Propietaria' && o.activo && o.pinHash)
+    .map((o) => o.pinHash as string);
 
   const requiredKeyword = resetMode === 'todo' ? 'REINICIAR' : 'BORRAR';
 
@@ -58,6 +78,61 @@ export function ConfigNegocioView({
       responsabilidadCodigo: '49',
       responsabilidadTexto: 'Código 49 - No responsable de IVA',
     });
+  };
+
+  const handleChangeMenuPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError('');
+
+    if (config.pinMenuHash) {
+      const okCurrent = await verifyPinAgainstHash(currentMenuPin, config.pinMenuHash);
+      if (!okCurrent) {
+        setPinError('El PIN actual no coincide.');
+        return;
+      }
+    }
+
+    if (!isValidPin4(newMenuPin)) {
+      setPinError('El nuevo PIN debe tener exactamente 4 dígitos numéricos.');
+      return;
+    }
+
+    if (newMenuPin !== confirmMenuPin) {
+      setPinError('La confirmación del nuevo PIN no coincide.');
+      return;
+    }
+
+    const nextHash = await hashPin(newMenuPin);
+    onSaveConfig({
+      ...config,
+      pinMenuHash: nextHash,
+    });
+    setCurrentMenuPin('');
+    setNewMenuPin('');
+    setConfirmMenuPin('');
+    onNotify('success', 'PIN del menú administrativo actualizado.');
+  };
+
+  const handleQuickAvatar = async (file?: File | null) => {
+    if (!file) return;
+    setAvatarLoading(true);
+    try {
+      const compressed = await compressAvatarSquare(file, 256, 0.8);
+      await saveOperadorAvatar(currentUser.id, compressed.dataUrl);
+      onUpdateUserAvatar(currentUser.id, compressed.dataUrl);
+      onNotify('success', `Foto de perfil actualizada (~${compressed.approxKb} KB).`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'No se pudo actualizar la foto.');
+    } finally {
+      setAvatarLoading(false);
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveMyAvatar = async () => {
+    await deleteOperadorAvatar(currentUser.id);
+    onUpdateUserAvatar(currentUser.id, null);
+    onNotify('info', 'Se quitaron la foto personalizada y se muestran iniciales.');
   };
 
   const handleCopySql = async () => {
@@ -77,11 +152,23 @@ export function ConfigNegocioView({
     setModalError('');
   };
 
-  const handleConfirmReset = (e: React.FormEvent) => {
+  const handleConfirmReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetMode) return;
 
-    if (!ownerPins.includes(ownerPin.trim())) {
+    const candidateHashes = config.pinMenuHash
+      ? [config.pinMenuHash, ...ownerHashes]
+      : ownerHashes;
+
+    let pinOk = false;
+    for (const h of candidateHashes) {
+      if (await verifyPinAgainstHash(ownerPin, h)) {
+        pinOk = true;
+        break;
+      }
+    }
+
+    if (!pinOk) {
       setModalError('PIN de seguridad de la Propietaria incorrecto.');
       return;
     }
@@ -99,12 +186,14 @@ export function ConfigNegocioView({
     onResetData(modeToRun);
   };
 
+  const userInitial = (currentUser.nombre.trim()[0] || 'C').toUpperCase();
+
   return (
     <div className="w-full p-3 lg:p-4 space-y-3.5">
       <div>
         <h2 className="text-xl font-bold text-[#0A2540]">Configuración del negocio</h2>
         <p className="text-sm text-[#5B6770]">
-          Datos legales precargados para el Comprobante de Venta, esquema SQL y zona protegida de reinicio.
+          Datos legales del Comprobante de Venta, seguridad con PIN, foto de perfil, esquema SQL y zona protegida de reinicio.
         </p>
       </div>
 
@@ -112,7 +201,7 @@ export function ConfigNegocioView({
         <button
           type="button"
           onClick={() => setTab('datos')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
             tab === 'datos' ? 'bg-white text-[#0A2540] shadow-xs' : 'text-[#5B6770]'
           }`}
         >
@@ -120,17 +209,27 @@ export function ConfigNegocioView({
         </button>
         <button
           type="button"
+          onClick={() => setTab('seguridad')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+            tab === 'seguridad' ? 'bg-white text-[#0A2540] shadow-xs' : 'text-[#5B6770]'
+          }`}
+        >
+          <KeyRound size={13} />
+          <span>Seguridad y Perfil</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('sql')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
             tab === 'sql' ? 'bg-white text-[#0A2540] shadow-xs' : 'text-[#5B6770]'
           }`}
         >
-          Esquema SQL (PostgreSQL)
+          Esquema SQL
         </button>
         <button
           type="button"
           onClick={() => setTab('reinicio')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
             tab === 'reinicio'
               ? 'bg-[#FEF3F2] text-[#B42318] shadow-xs'
               : 'text-[#B42318]/80 hover:text-[#B42318]'
@@ -252,6 +351,208 @@ export function ConfigNegocioView({
         </form>
       )}
 
+      {tab === 'seguridad' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Avatar quick edit */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs">
+            <h3 className="text-sm font-bold text-[#0A2540]">
+              Foto de perfil del usuario activo
+            </h3>
+            <div className="flex items-center gap-4">
+              <div className="w-20 h-20 rounded-full bg-[#EAF1FF] border-2 border-[#DCE6FA] text-[#1E5EFF] font-extrabold text-2xl flex items-center justify-center shrink-0 overflow-hidden">
+                {currentUser.avatar ? (
+                  <img
+                    src={currentUser.avatar}
+                    alt={currentUser.nombre}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  userInitial
+                )}
+              </div>
+              <div className="space-y-1.5 min-w-0">
+                <p className="text-sm font-bold text-[#0A2540] truncate">{currentUser.nombre}</p>
+                <p className="text-xs text-[#5B6770]">{currentUser.rol}</p>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => handleQuickAvatar(e.target.files?.[0])}
+                />
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={avatarLoading}
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-bold"
+                  >
+                    <Camera size={13} />
+                    <span>{avatarLoading ? 'Optimizando...' : 'Cambiar foto'}</span>
+                  </button>
+                  {currentUser.avatar && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveMyAvatar}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-[#FEF3F2] hover:text-[#B42318] text-xs font-semibold text-[#5B6770]"
+                    >
+                      <Trash2 size={13} />
+                      <span>Quitar / Usar iniciales</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+            <p className="text-[11px] text-[#5B6770]">
+              Las imágenes (PNG, JPG o WEBP) se recortan cuadradas al centro (256×256 px) y se guardan en IndexedDB para conservarse incluso sin internet dentro del `.exe`.
+            </p>
+          </div>
+
+          {/* Menu lock behavior */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs text-sm">
+            <h3 className="text-sm font-bold text-[#0A2540]">
+              Bloqueo del menú administrativo
+            </h3>
+            <p className="text-xs text-[#5B6770]">
+              Protege con PIN: <strong>Historial / Auditoría</strong>, <strong>Inventario</strong>, <strong>Cierre de caja</strong>, <strong>Clientes y Proveedores</strong>, <strong>Operadores</strong> y <strong>Configuración</strong>. <strong>Caja y Ventas</strong> permanece libre.
+            </p>
+
+            <div>
+              <label htmlFor="bloqueo-modo" className="block text-xs font-semibold text-slate-700 mb-1">
+                Comportamiento al desbloquear
+              </label>
+              <select
+                id="bloqueo-modo"
+                value={config.bloqueoModo || 'sesion'}
+                onChange={(e) =>
+                  onSaveConfig({
+                    ...config,
+                    bloqueoModo: e.target.value as BloqueoModo,
+                  })
+                }
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
+              >
+                <option value="sesion">Mantener desbloqueado durante la sesión (auto-bloqueo 10 min)</option>
+                <option value="por_modulo">Pedir PIN cada vez que se cambia de módulo protegido</option>
+              </select>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs font-semibold text-[#0A2540] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={Boolean(config.protegerPedidos)}
+                onChange={(e) =>
+                  onSaveConfig({
+                    ...config,
+                    protegerPedidos: e.target.checked,
+                  })
+                }
+                className="mt-0.5 w-4 h-4 accent-[#1E5EFF]"
+              />
+              <span>
+                También pedir PIN para abrir el módulo <strong>Pedidos</strong>
+                <span className="block font-normal text-[11px] text-[#5B6770]">
+                  Desactivado por defecto para registrar llegadas rápidamente en mostrador.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          {/* Change Menu PIN */}
+          <form
+            onSubmit={handleChangeMenuPin}
+            className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs text-sm"
+          >
+            <div className="flex items-center gap-2">
+              <Lock size={16} className="text-[#1E5EFF]" />
+              <h3 className="text-sm font-bold text-[#0A2540]">
+                {config.pinMenuHash ? 'Cambiar PIN del menú administrativo' : 'Crear PIN del menú administrativo'}
+              </h3>
+            </div>
+            <p className="text-xs text-[#5B6770]">
+              El PIN se guarda únicamente como hash SHA-256. Después de 5 intentos fallidos consecutivos, el modal aplica una pausa de 30 segundos.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {config.pinMenuHash && (
+                <div>
+                  <label htmlFor="pin-menu-actual" className="block text-xs font-semibold text-slate-700 mb-1">
+                    PIN actual
+                  </label>
+                  <input
+                    id="pin-menu-actual"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={4}
+                    required
+                    value={currentMenuPin}
+                    onChange={(e) => {
+                      setCurrentMenuPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      setPinError('');
+                    }}
+                    placeholder="••••"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-center font-bold tracking-[0.35em]"
+                  />
+                </div>
+              )}
+              <div>
+                <label htmlFor="pin-menu-nuevo" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nuevo PIN (4 dígitos)
+                </label>
+                <input
+                  id="pin-menu-nuevo"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={4}
+                  required
+                  value={newMenuPin}
+                  onChange={(e) => {
+                    setNewMenuPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setPinError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-center font-bold tracking-[0.35em]"
+                />
+              </div>
+              <div>
+                <label htmlFor="pin-menu-confirm" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirmar nuevo PIN
+                </label>
+                <input
+                  id="pin-menu-confirm"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={4}
+                  required
+                  value={confirmMenuPin}
+                  onChange={(e) => {
+                    setConfirmMenuPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setPinError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-center font-bold tracking-[0.35em]"
+                />
+              </div>
+            </div>
+            {pinError && (
+              <p role="alert" className="text-xs font-bold text-[#B42318]">
+                {pinError}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-xs font-bold"
+              >
+                {config.pinMenuHash ? 'Actualizar PIN del menú' : 'Guardar PIN del menú'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {tab === 'sql' && (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
@@ -326,11 +627,6 @@ export function ConfigNegocioView({
                 </h3>
                 <p className="text-xs text-[#5B6770] mt-0.5">
                   Cualquier borrado exige ingresar el PIN de 4 dígitos de la Propietaria y confirmar escribiendo una palabra clave.
-                  {currentUser.rol !== 'Propietaria' && (
-                    <span className="block mt-1 font-semibold text-[#B42318]">
-                      Sesión actual: {currentUser.nombre} ({currentUser.rol}). Se solicitará el PIN de la Propietaria.
-                    </span>
-                  )}
                 </p>
               </div>
             </div>
@@ -342,7 +638,7 @@ export function ConfigNegocioView({
                     Borrar solo ventas, historial y cierres
                   </h4>
                   <p className="text-xs text-[#5B6770] mt-1">
-                    Conserva tu inventario de productos, clientes, proveedores y operadores. Ideal para empezar un nuevo periodo o limpiar pruebas.
+                    Conserva tu inventario de productos, servicios, clientes, proveedores y operadores. Ideal para empezar un nuevo periodo o limpiar pruebas.
                   </p>
                 </div>
                 <button
@@ -361,7 +657,7 @@ export function ConfigNegocioView({
                     Reiniciar todo al estado inicial
                   </h4>
                   <p className="text-xs text-[#5B6770] mt-1">
-                    Restaura todos los datos de fábrica (productos, clientes, ventas, cierres, configuración y operadores con Candelaria PIN 1234).
+                    Restaura todos los datos de fábrica (productos, servicios base, clientes, ventas, cierres, configuración y pedidos). Al volver a iniciar se te pedirá crear tu PIN.
                   </p>
                 </div>
                 <button
@@ -410,8 +706,8 @@ export function ConfigNegocioView({
 
             <p className="text-xs text-[#5B6770] leading-relaxed">
               {resetMode === 'todo'
-                ? 'Esta acción eliminará todos los registros guardados en este navegador y restaurará los datos iniciales de MISELANEA Y PAPELERIA CANDYFE.'
-                : 'Esta acción eliminará las ventas, abonos, gastos menores, cierres de caja y el carrito actual. Los productos, clientes y operadores se conservarán.'}
+                ? 'Esta acción eliminará todos los registros guardados en este dispositivo y restaurará los datos iniciales de MISELANEA Y PAPELERIA CANDYFE.'
+                : 'Esta acción eliminará las ventas, abonos, gastos menores, cierres de caja y el carrito actual. Los productos, servicios, clientes y operadores se conservarán.'}
             </p>
 
             <div>
@@ -422,6 +718,7 @@ export function ConfigNegocioView({
                 id="reset-owner-pin"
                 type="password"
                 inputMode="numeric"
+                autoComplete="off"
                 maxLength={4}
                 required
                 autoFocus

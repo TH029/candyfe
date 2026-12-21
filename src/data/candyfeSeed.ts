@@ -51,6 +51,10 @@ export const DEFAULT_CONFIG_NEGOCIO: ConfiguracionNegocio = {
   baseInicialDefecto: 120000,
   leyendaPieTicket: LEYENDA_PIE_TICKET_OBLIGATORIA,
   alertaDocumentoSoporte: ALERTA_DOCUMENTO_SOPORTE,
+  pinMenuHash: '',
+  bloqueoModo: 'sesion',
+  protegerPedidos: false,
+  inactividadMinutos: 10,
 };
 
 export const USUARIOS_INTERNOS: UsuarioInterno[] = [
@@ -58,7 +62,7 @@ export const USUARIOS_INTERNOS: UsuarioInterno[] = [
     id: 'usr-candelaria',
     nombre: 'Candelaria Pérez García',
     rol: 'Propietaria',
-    pin: '1234',
+    pinHash: '',
     activo: true,
     avatar: avatarLauraAdmin,
   },
@@ -159,7 +163,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 1200,
     stockActual: 8,
     stockMinimo: 10,
-    imagen: IMG_ESCRITURA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -195,7 +198,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 8500,
     stockActual: 14,
     stockMinimo: 5,
-    imagen: IMG_CUADERNOS,
     activo: true,
     updatedAt: nowIso,
   },
@@ -213,7 +215,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 150,
     stockActual: 450,
     stockMinimo: 100,
-    imagen: IMG_PAPEL_OFICINA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -249,7 +250,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 1200,
     stockActual: 40,
     stockMinimo: 15,
-    imagen: IMG_PAPEL_OFICINA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -267,7 +267,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 1000,
     stockActual: 36,
     stockMinimo: 12,
-    imagen: IMG_ESCRITURA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -285,7 +284,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 1500,
     stockActual: 18,
     stockMinimo: 8,
-    imagen: IMG_PAPEL_OFICINA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -303,7 +301,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 800,
     stockActual: 3,
     stockMinimo: 8,
-    imagen: IMG_ESCRITURA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -355,7 +352,6 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 300,
     stockActual: 999,
     stockMinimo: 50,
-    imagen: IMG_PAPEL_OFICINA,
     activo: true,
     updatedAt: nowIso,
   },
@@ -373,11 +369,103 @@ export const SEED_PRODUCTOS: ProductoInterno[] = [
     precioVentaFinal: 9500,
     stockActual: 9,
     stockMinimo: 4,
-    imagen: IMG_ESCRITURA,
+    activo: true,
+    updatedAt: nowIso,
+  },
+  {
+    id: 'srv-imp-bn-c',
+    codigoBarras: '',
+    sku: 'IMP-BN-C',
+    nombre: 'Impresión B/N Carta',
+    categoria: 'Impresión y Copias',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Servicio',
+    unidadVenta: 'Impresión',
+    factorConversion: 1,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 500,
+    stockActual: 0,
+    stockMinimo: 0,
+    esServicio: true,
+    precioVariable: false,
+    activo: true,
+    updatedAt: nowIso,
+  },
+  {
+    id: 'srv-imp-bn-o',
+    codigoBarras: '',
+    sku: 'IMP-BN-O',
+    nombre: 'Impresión B/N Oficio',
+    categoria: 'Impresión y Copias',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Servicio',
+    unidadVenta: 'Impresión',
+    factorConversion: 1,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 600,
+    stockActual: 0,
+    stockMinimo: 0,
+    esServicio: true,
+    precioVariable: false,
+    activo: true,
+    updatedAt: nowIso,
+  },
+  {
+    id: 'srv-imp-color',
+    codigoBarras: '',
+    sku: 'IMP-COLOR',
+    nombre: 'Impresión Color',
+    categoria: 'Impresión y Copias',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Servicio',
+    unidadVenta: 'Impresión',
+    factorConversion: 1,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 600,
+    stockActual: 0,
+    stockMinimo: 0,
+    esServicio: true,
+    precioVariable: true,
+    activo: true,
+    updatedAt: nowIso,
+  },
+  {
+    id: 'srv-imp-tab',
+    codigoBarras: '',
+    sku: 'IMP-TAB',
+    nombre: 'Impresión Tabloide',
+    categoria: 'Impresión y Copias',
+    proveedorId: 'prov-2',
+    unidadCompra: 'Servicio',
+    unidadVenta: 'Impresión',
+    factorConversion: 1,
+    costoUnitarioConIva: 0,
+    precioVentaFinal: 5000,
+    stockActual: 0,
+    stockMinimo: 0,
+    esServicio: true,
+    precioVariable: false,
     activo: true,
     updatedAt: nowIso,
   },
 ];
+
+export const SERVICIOS_BASE_SKUS = ['IMP-BN-C', 'IMP-BN-O', 'IMP-COLOR', 'IMP-TAB'] as const;
+
+/**
+ * Asegura que los 4 servicios base existan en el catálogo sin duplicarlos si ya fueron creados.
+ */
+export function ensureBaseServices(lista: ProductoInterno[]): ProductoInterno[] {
+  const existingSkus = new Set(lista.map((p) => (p.sku || '').trim().toUpperCase()));
+  const missing = SEED_PRODUCTOS.filter(
+    (p) =>
+      p.esServicio &&
+      (SERVICIOS_BASE_SKUS as readonly string[]).includes(p.sku.toUpperCase()) &&
+      !existingSkus.has(p.sku.toUpperCase())
+  );
+  if (missing.length === 0) return lista;
+  return [...lista, ...missing];
+}
 
 const todayIsoAt = (hour: number, minute: number) => {
   const d = new Date();

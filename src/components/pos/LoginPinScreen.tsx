@@ -1,47 +1,105 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Delete, Lock, ShieldCheck, Store } from 'lucide-react';
 import { ConfiguracionNegocio, UsuarioInterno } from '../../types/pos';
+import {
+  getRemainingLockoutSeconds,
+  hashPin,
+  PinLockoutState,
+  registerFailedPinAttempt,
+  verifyPinAgainstHash,
+} from '../../utils/pinSecurity';
 
 interface LoginPinScreenProps {
   config: ConfiguracionNegocio;
   operadores: UsuarioInterno[];
   onLoginSuccess: (operador: UsuarioInterno) => void;
+  onCreateInitialPin: (operadorId: string, pinHash: string) => void;
 }
 
 export function LoginPinScreen({
   config,
   operadores,
   onLoginSuccess,
+  onCreateInitialPin,
 }: LoginPinScreenProps) {
   const activeOps = operadores.filter((o) => o.activo);
   const [selectedId, setSelectedId] = useState<string>(activeOps[0]?.id || '');
   const [pin, setPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
   const [error, setError] = useState('');
+  const [lockout, setLockout] = useState<PinLockoutState>({ failedAttempts: 0, lockedUntil: 0 });
+  const [remainingSecs, setRemainingSecs] = useState(0);
 
   const selectedOp = activeOps.find((o) => o.id === selectedId) || activeOps[0] || null;
+  const needsInitialPin = Boolean(selectedOp && !selectedOp.pinHash);
 
-  const verifyPin = (candidate: string) => {
-    if (!selectedOp) {
-      setError('No hay operadores activos disponibles.');
+  useEffect(() => {
+    const tick = () => setRemainingSecs(getRemainingLockoutSeconds(lockout));
+    tick();
+    if (lockout.lockedUntil <= Date.now()) return;
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [lockout]);
+
+  const isLockedOut = remainingSecs > 0;
+
+  const verifyPin = async (candidate: string) => {
+    if (!selectedOp || isLockedOut) return;
+
+    if (needsInitialPin) {
+      if (candidate.length !== 4) {
+        setError('Crea un PIN de exactamente 4 dígitos.');
+        return;
+      }
+      if (confirmPin.length === 0) {
+        setConfirmPin(candidate);
+        setPin('');
+        setError('');
+        return;
+      }
+      if (candidate !== confirmPin) {
+        setError('Los PIN no coinciden. Vuelve a escribir tu nuevo PIN.');
+        setConfirmPin('');
+        setPin('');
+        return;
+      }
+      const hashed = await hashPin(candidate);
+      onCreateInitialPin(selectedOp.id, hashed);
+      setPin('');
+      setConfirmPin('');
+      setError('');
+      onLoginSuccess({ ...selectedOp, pinHash: hashed });
       return;
     }
-    if (candidate === selectedOp.pin) {
+
+    const ok = await verifyPinAgainstHash(candidate, selectedOp.pinHash);
+    if (ok) {
       setError('');
       setPin('');
+      setLockout({ failedAttempts: 0, lockedUntil: 0 });
       onLoginSuccess(selectedOp);
     } else {
-      setError('PIN incorrecto. Verifica los 4 dígitos e intenta de nuevo.');
+      const next = registerFailedPinAttempt(lockout);
+      setLockout(next);
       setPin('');
+      const secs = getRemainingLockoutSeconds(next);
+      if (secs > 0) {
+        setError(`Demasiados intentos fallidos. Espera ${secs} segundos.`);
+      } else {
+        setError('PIN incorrecto. Verifica los 4 dígitos e intenta de nuevo.');
+      }
     }
   };
 
   const handleDigit = (digit: string) => {
-    if (pin.length >= 4) return;
+    if (pin.length >= 4 || isLockedOut) return;
     setError('');
     const next = pin + digit;
     setPin(next);
     if (next.length === 4) {
-      setTimeout(() => verifyPin(next), 120);
+      setTimeout(() => {
+        verifyPin(next);
+      }, 100);
     }
   };
 
@@ -94,6 +152,7 @@ export function LoginPinScreen({
                     onClick={() => {
                       setSelectedId(op.id);
                       setPin('');
+                      setConfirmPin('');
                       setError('');
                     }}
                     className={`w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-colors ${
@@ -128,14 +187,23 @@ export function LoginPinScreen({
 
           {/* 4-digit PIN Input + Dots */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="login-pin-input" className="text-xs font-bold uppercase tracking-wide text-[#5B6770] flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="login-pin-input"
+                className="text-xs font-bold uppercase tracking-wide text-[#5B6770] flex items-center gap-1.5"
+              >
                 <Lock size={13} />
-                <span>PIN numérico (4 dígitos)</span>
+                <span>
+                  {needsInitialPin
+                    ? confirmPin
+                      ? 'Confirma tu PIN inicial'
+                      : 'Crea tu PIN inicial (4 dígitos)'
+                    : 'PIN numérico (4 dígitos)'}
+                </span>
               </label>
-              <span className="text-[11px] text-[#5B6770]">
-                Defecto propietaria: <strong className="font-mono">1234</strong>
-              </span>
+              {needsInitialPin && (
+                <span className="text-[11px] font-semibold text-[#1E5EFF]">Primer uso</span>
+              )}
             </div>
 
             <div className="flex items-center justify-center gap-3 py-1">
@@ -155,7 +223,9 @@ export function LoginPinScreen({
               id="login-pin-input"
               type="password"
               inputMode="numeric"
+              autoComplete="off"
               maxLength={4}
+              disabled={isLockedOut}
               value={pin}
               onChange={(e) => {
                 const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
@@ -163,10 +233,16 @@ export function LoginPinScreen({
                 setPin(digits);
               }}
               placeholder="••••"
-              className="w-full h-11 px-4 rounded-xl border border-slate-300 bg-[#F7F9FC] text-center text-lg font-mono font-bold tracking-[0.5em] text-[#0A2540] focus:bg-white focus:border-[#1E5EFF] focus:outline-none"
+              className="w-full h-11 px-4 rounded-xl border border-slate-300 bg-[#F7F9FC] text-center text-lg font-mono font-bold tracking-[0.5em] text-[#0A2540] focus:bg-white focus:border-[#1E5EFF] focus:outline-none disabled:opacity-60"
             />
 
-            {error && (
+            {isLockedOut && (
+              <p role="alert" className="text-xs font-bold text-[#B54708] text-center tabular-nums">
+                Espera {remainingSecs} segundos para volver a intentar.
+              </p>
+            )}
+
+            {error && !isLockedOut && (
               <p role="alert" className="text-xs font-bold text-[#B42318] text-center">
                 {error}
               </p>
@@ -179,8 +255,9 @@ export function LoginPinScreen({
               <button
                 key={d}
                 type="button"
+                disabled={isLockedOut}
                 onClick={() => handleDigit(d)}
-                className="h-12 rounded-xl border border-slate-200 bg-[#F7F9FC] hover:bg-[#EAF1FF] hover:border-[#1E5EFF]/50 text-lg font-extrabold text-[#0A2540] tabular-nums transition-colors"
+                className="h-12 rounded-xl border border-slate-200 bg-[#F7F9FC] hover:bg-[#EAF1FF] hover:border-[#1E5EFF]/50 text-lg font-extrabold text-[#0A2540] tabular-nums transition-colors disabled:opacity-50"
               >
                 {d}
               </button>
@@ -189,6 +266,7 @@ export function LoginPinScreen({
               type="button"
               onClick={() => {
                 setPin('');
+                setConfirmPin('');
                 setError('');
               }}
               className="h-12 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-bold text-[#5B6770]"
@@ -197,8 +275,9 @@ export function LoginPinScreen({
             </button>
             <button
               type="button"
+              disabled={isLockedOut}
               onClick={() => handleDigit('0')}
-              className="h-12 rounded-xl border border-slate-200 bg-[#F7F9FC] hover:bg-[#EAF1FF] hover:border-[#1E5EFF]/50 text-lg font-extrabold text-[#0A2540] tabular-nums transition-colors"
+              className="h-12 rounded-xl border border-slate-200 bg-[#F7F9FC] hover:bg-[#EAF1FF] hover:border-[#1E5EFF]/50 text-lg font-extrabold text-[#0A2540] tabular-nums transition-colors disabled:opacity-50"
             >
               0
             </button>
@@ -214,10 +293,14 @@ export function LoginPinScreen({
 
           <button
             type="submit"
-            disabled={pin.length !== 4 || !selectedOp}
+            disabled={isLockedOut || pin.length !== 4 || !selectedOp}
             className="w-full min-h-[48px] rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] disabled:bg-slate-300 text-white text-sm font-extrabold transition-colors shadow-sm"
           >
-            Ingresar a caja
+            {needsInitialPin
+              ? confirmPin
+                ? 'Confirmar PIN e ingresar'
+                : 'Continuar'
+              : 'Ingresar a caja'}
           </button>
         </form>
       </div>

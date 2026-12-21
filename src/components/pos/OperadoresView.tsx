@@ -1,39 +1,34 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Edit3,
-  Lock,
   Plus,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserX,
   X,
 } from 'lucide-react';
 import { RolOperador, UsuarioInterno } from '../../types/pos';
 import { isValidPin4 } from '../../utils/posLogic';
+import { compressAvatarSquare } from '../../utils/imageUtils';
+import { deleteOperadorAvatar, saveOperadorAvatar } from '../../utils/indexedDb';
+import { hashPin } from '../../utils/pinSecurity';
 
 interface OperadoresViewProps {
-  currentUser: UsuarioInterno;
   operadores: UsuarioInterno[];
-  onSaveOperador: (operador: UsuarioInterno) => void;
+  onSaveOperador: (operador: UsuarioInterno, customAvatar?: string | null) => void;
   onToggleOperadorEstado: (id: string) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
 export function OperadoresView({
-  currentUser,
   operadores,
   onSaveOperador,
   onToggleOperadorEstado,
   onNotify,
 }: OperadoresViewProps) {
-  const [unlockedByOwnerPin, setUnlockedByOwnerPin] = useState(
-    currentUser.rol === 'Propietaria'
-  );
-  const [unlockPin, setUnlockPin] = useState('');
-  const [unlockError, setUnlockError] = useState('');
-
-  // Modal create / edit
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<UsuarioInterno | null>(null);
   const [nombre, setNombre] = useState('');
@@ -41,24 +36,11 @@ export function OperadoresView({
   const [pin, setPin] = useState('');
   const [activo, setActivo] = useState(true);
 
-  const ownerPins = operadores
-    .filter((o) => o.rol === 'Propietaria' && o.activo)
-    .map((o) => o.pin);
-
-  const hasAccess = currentUser.rol === 'Propietaria' || unlockedByOwnerPin;
-
-  const handleUnlock = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (ownerPins.includes(unlockPin.trim())) {
-      setUnlockedByOwnerPin(true);
-      setUnlockPin('');
-      setUnlockError('');
-      onNotify('success', 'Acceso concedido con PIN de Propietaria.');
-    } else {
-      setUnlockError('PIN de Propietaria incorrecto.');
-      setUnlockPin('');
-    }
-  };
+  // Avatar state: undefined = unchanged, null = removed, string = new compressed data URL
+  const [avatarPreview, setAvatarPreview] = useState<string | undefined>(undefined);
+  const [avatarAction, setAvatarAction] = useState<'keep' | 'set' | 'remove'>('keep');
+  const [isProcessingAvatar, setIsProcessingAvatar] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const openCreate = () => {
     setEditing(null);
@@ -66,6 +48,8 @@ export function OperadoresView({
     setRol('Cajero/Ayudante');
     setPin('');
     setActivo(true);
+    setAvatarPreview(undefined);
+    setAvatarAction('keep');
     setShowModal(true);
   };
 
@@ -73,19 +57,49 @@ export function OperadoresView({
     setEditing(op);
     setNombre(op.nombre);
     setRol(op.rol);
-    setPin(op.pin);
+    setPin('');
     setActivo(op.activo);
+    setAvatarPreview(op.avatar);
+    setAvatarAction('keep');
     setShowModal(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSelectAvatar = async (file?: File | null) => {
+    if (!file) return;
+    setIsProcessingAvatar(true);
+    try {
+      const compressed = await compressAvatarSquare(file, 256, 0.8);
+      setAvatarPreview(compressed.dataUrl);
+      setAvatarAction('set');
+      onNotify('info', `Foto optimizada (256×256 px · ~${compressed.approxKb} KB).`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'No se pudo procesar la foto.');
+    } finally {
+      setIsProcessingAvatar(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveAvatar = () => {
+    setAvatarPreview(undefined);
+    setAvatarAction('remove');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (nombre.trim().length < 3) {
       onNotify('error', 'Ingresa el nombre completo (mínimo 3 caracteres).');
       return;
     }
-    if (!isValidPin4(pin)) {
+
+    const pinTrim = pin.trim();
+    const isCreating = !editing;
+    if (isCreating && !isValidPin4(pinTrim)) {
       onNotify('error', 'El PIN debe tener exactamente 4 dígitos numéricos.');
+      return;
+    }
+    if (!isCreating && pinTrim && !isValidPin4(pinTrim)) {
+      onNotify('error', 'Si vas a cambiar el PIN, debe tener exactamente 4 dígitos.');
       return;
     }
 
@@ -97,61 +111,47 @@ export function OperadoresView({
       return;
     }
 
-    onSaveOperador({
-      id: editing?.id || `usr-${Date.now()}`,
-      nombre: nombre.trim(),
-      rol,
-      pin: pin.trim(),
-      activo,
-      avatar: editing?.avatar,
-    });
+    const nextId = editing?.id || `usr-${Date.now()}`;
+    const nextPinHash = pinTrim ? await hashPin(pinTrim) : editing?.pinHash || '';
+
+    let customAvatarParam: string | null | undefined = undefined;
+    let hasCustomAvatar = editing?.hasCustomAvatar;
+
+    if (avatarAction === 'set' && avatarPreview) {
+      try {
+        await saveOperadorAvatar(nextId, avatarPreview);
+        customAvatarParam = avatarPreview;
+        hasCustomAvatar = true;
+      } catch {
+        onNotify('warning', 'No se pudo persistir la foto en IndexedDB.');
+      }
+    } else if (avatarAction === 'remove') {
+      await deleteOperadorAvatar(nextId);
+      customAvatarParam = null;
+      hasCustomAvatar = false;
+    }
+
+    onSaveOperador(
+      {
+        id: nextId,
+        nombre: nombre.trim(),
+        rol,
+        pinHash: nextPinHash,
+        activo,
+        avatar:
+          avatarAction === 'remove'
+            ? undefined
+            : avatarAction === 'set'
+              ? avatarPreview
+              : editing?.avatar,
+        hasCustomAvatar,
+      },
+      customAvatarParam
+    );
     setShowModal(false);
   };
 
-  if (!hasAccess) {
-    return (
-      <div className="p-4 lg:p-6 max-w-md mx-auto mt-10">
-        <form
-          onSubmit={handleUnlock}
-          className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4 text-center"
-        >
-          <div className="w-12 h-12 rounded-xl bg-[#EAF1FF] text-[#1E5EFF] flex items-center justify-center mx-auto">
-            <Lock size={22} />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-[#0A2540]">Sección protegida</h2>
-            <p className="text-xs text-[#5B6770] mt-1">
-              Ingresa el PIN de 4 dígitos de la Propietaria (Candelaria Pérez García) para gestionar operadores de caja.
-            </p>
-          </div>
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={4}
-            autoFocus
-            value={unlockPin}
-            onChange={(e) => {
-              setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 4));
-              setUnlockError('');
-            }}
-            placeholder="PIN (4 dígitos)"
-            className="w-full h-11 px-4 rounded-xl border border-slate-300 text-center font-mono text-lg font-bold tracking-[0.4em] focus:border-[#1E5EFF] focus:outline-none"
-          />
-          {unlockError && (
-            <p role="alert" className="text-xs font-bold text-[#B42318]">
-              {unlockError}
-            </p>
-          )}
-          <button
-            type="submit"
-            className="w-full min-h-[44px] rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-bold"
-          >
-            Desbloquear con PIN
-          </button>
-        </form>
-      </div>
-    );
-  }
+  const previewInitial = (nombre.trim()[0] || editing?.nombre.trim()[0] || 'U').toUpperCase();
 
   return (
     <div className="w-full p-3 lg:p-4 space-y-3.5">
@@ -159,23 +159,23 @@ export function OperadoresView({
         <div>
           <h2 className="text-xl font-bold text-[#0A2540]">Operadores de caja</h2>
           <p className="text-sm text-[#5B6770]">
-            Gestiona quién puede ingresar a la caja con PIN de 4 dígitos. Cada venta y cierre guarda el nombre activo.
+            Gestiona quién puede ingresar a la caja con PIN de 4 dígitos y foto de perfil. Cada venta y cierre guarda el operador activo.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreate}
-          className="min-h-[42px] px-4 py-2 rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap shadow-sm"
+          className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap shadow-sm"
         >
           <Plus size={16} />
           <span>Nuevo operador</span>
         </button>
       </div>
 
-      <div className="rounded-xl border border-[#DCE6FA] bg-[#EAF1FF]/60 p-3.5 flex items-start gap-2.5 text-xs text-[#0A2540]">
-        <ShieldCheck size={17} className="text-[#1E5EFF] shrink-0 mt-0.5" />
+      <div className="rounded-xl border border-[#DCE6FA] bg-[#EAF1FF]/60 p-3 flex items-start gap-2.5 text-xs text-[#0A2540]">
+        <ShieldCheck size={16} className="text-[#1E5EFF] shrink-0 mt-0.5" />
         <p>
-          Solo la Propietaria puede crear, activar, desactivar o cambiar PINs de operadores. Puedes actualizar el PIN por defecto (<strong className="font-mono">1234</strong>) editando tu propio registro.
+          Los PINs se almacenan únicamente como <strong>hash SHA-256</strong> en el dispositivo (nunca en texto plano). Al editar un operador, deja el campo PIN vacío si deseas conservar su código actual.
         </p>
       </div>
 
@@ -197,8 +197,8 @@ export function OperadoresView({
                 return (
                   <tr key={op.id} className="hover:bg-slate-50/70">
                     <td className="py-2 px-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-full bg-[#EAF1FF] text-[#1E5EFF] font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-full bg-[#EAF1FF] border border-[#DCE6FA] text-[#1E5EFF] font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden">
                           {op.avatar ? (
                             <img src={op.avatar} alt={op.nombre} className="w-full h-full object-cover" />
                           ) : (
@@ -209,7 +209,9 @@ export function OperadoresView({
                       </div>
                     </td>
                     <td className="py-2 px-3 font-medium text-[#1B1F24] whitespace-nowrap">{op.rol}</td>
-                    <td className="py-2 px-3 font-mono text-xs text-[#5B6770]">••••</td>
+                    <td className="py-2 px-3 font-mono text-xs text-[#5B6770]">
+                      {op.pinHash ? '••••' : 'Sin configurar'}
+                    </td>
                     <td className="py-2 px-3 whitespace-nowrap">
                       {op.activo ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#ECFDF3] border border-[#ABEFC6] text-[#027A48] text-xs font-bold">
@@ -261,7 +263,7 @@ export function OperadoresView({
         >
           <form
             onSubmit={handleSubmit}
-            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-md max-h-[90vh] overflow-y-auto p-4 space-y-3 text-sm"
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-md max-h-[90vh] overflow-y-auto p-4 space-y-3.5 text-sm"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[#0A2540]">
@@ -275,6 +277,51 @@ export function OperadoresView({
               >
                 <X size={18} />
               </button>
+            </div>
+
+            {/* Avatar editor */}
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F7F9FC] border border-slate-200">
+              <div className="w-16 h-16 rounded-full bg-[#EAF1FF] border-2 border-[#DCE6FA] text-[#1E5EFF] font-extrabold text-xl flex items-center justify-center shrink-0 overflow-hidden">
+                {avatarPreview ? (
+                  <img src={avatarPreview} alt="Vista previa" className="w-full h-full object-cover" />
+                ) : (
+                  previewInitial
+                )}
+              </div>
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <p className="text-xs font-bold text-[#0A2540]">Foto de perfil (PNG, JPG o WEBP)</p>
+                <p className="text-[11px] text-[#5B6770]">
+                  Se recorta cuadrada y se comprime (256×256 px) en almacenamiento local.
+                </p>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => handleSelectAvatar(e.target.files?.[0])}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isProcessingAvatar}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-[11px] font-bold"
+                  >
+                    <Camera size={12} />
+                    <span>{isProcessingAvatar ? 'Optimizando...' : 'Cambiar foto'}</span>
+                  </button>
+                  {avatarPreview && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveAvatar}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-[#FEF3F2] hover:text-[#B42318] text-[11px] font-semibold text-[#5B6770]"
+                    >
+                      <Trash2 size={12} />
+                      <span>Quitar / Usar iniciales</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div>
@@ -310,17 +357,18 @@ export function OperadoresView({
               </div>
               <div>
                 <label htmlFor="op-pin" className="block text-xs font-bold text-[#1B1F24] mb-1">
-                  PIN numérico (4 dígitos) *
+                  {editing ? 'Nuevo PIN (opcional)' : 'PIN numérico (4 dígitos) *'}
                 </label>
                 <input
                   id="op-pin"
                   type="password"
                   inputMode="numeric"
+                  autoComplete="off"
                   maxLength={4}
-                  required
+                  required={!editing}
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="Ej: 4580"
+                  placeholder="••••"
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-center font-bold tracking-[0.25em] focus:border-[#1E5EFF] focus:outline-none"
                 />
               </div>

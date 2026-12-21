@@ -1,11 +1,16 @@
 export type PosNavSection =
   | 'caja'
+  | 'pedidos'
   | 'comprobantes'
   | 'inventario'
   | 'cierre'
   | 'clientes'
   | 'operadores'
   | 'configuracion';
+
+export type BloqueoModo = 'sesion' | 'por_modulo';
+export type EstadoPedido = 'Pendiente / En camino' | 'Recibido';
+export type OrigenFechaPedido = 'foto' | 'sistema';
 
 export type RolOperador = 'Propietaria' | 'Cajero/Ayudante';
 
@@ -34,15 +39,22 @@ export interface ConfiguracionNegocio {
   baseInicialDefecto: number;
   leyendaPieTicket: string;
   alertaDocumentoSoporte: string;
+  pinMenuHash?: string;
+  bloqueoModo?: BloqueoModo;
+  protegerPedidos?: boolean;
+  inactividadMinutos?: number;
 }
 
 export interface UsuarioInterno {
   id: string;
   nombre: string;
   rol: RolOperador;
-  pin: string;
+  /** @deprecated Solo para migración automática de versiones anteriores hacia pinHash */
+  pin?: string;
+  pinHash?: string;
   activo: boolean;
   avatar?: string;
+  hasCustomAvatar?: boolean;
 }
 
 export interface Proveedor {
@@ -80,7 +92,10 @@ export interface ProductoInterno {
   precioVentaFinal: number; // Precio final único al público (sin IVA discriminado)
   stockActual: number; // Siempre expresado en unidadVenta
   stockMinimo: number;
+  esServicio?: boolean; // Si true, nunca descuenta stock ni se marca agotado
+  precioVariable?: boolean; // Si true, muestra botones rápidos de precio en carrito
   imagen?: string;
+  imagenId?: string;
   activo: boolean;
   updatedAt: string;
 }
@@ -91,8 +106,10 @@ export interface CarritoItem {
   nombre: string;
   unidadVenta: string;
   cantidad: number;
-  valorUnitario: number; // Precio final único
+  valorUnitario: number; // Precio final único (editable en carrito)
   stockDisponible: number;
+  esServicio?: boolean;
+  precioVariable?: boolean;
 }
 
 export interface VentaDetalle {
@@ -171,6 +188,23 @@ export interface CierreCaja {
   observaciones: string;
   cerradoPor: string;
   cerradoEn: string;
+}
+
+export interface PedidoLlegada {
+  id: string;
+  proveedor: string;
+  productosNotas: string;
+  valorTotal?: number;
+  fechaHoraLlegada: string; // YYYY-MM-DDTHH:mm (hora Colombia UTC-5)
+  origenFecha: OrigenFechaPedido;
+  estado: EstadoPedido;
+  fotoId?: string;
+  fotoPesoKb?: number;
+  metodoLectura?: 'ocr' | 'ia' | 'manual';
+  creadoPor: string;
+  creadoEn: string;
+  recibidoPor?: string;
+  recibidoEn?: string;
 }
 
 export interface PosToast {

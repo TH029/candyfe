@@ -9,11 +9,30 @@ import {
   calculateSaleTotals,
   calculateUnitMargin,
   calculateWeightedAverageCost,
+  filterPedidos,
   filterVentasAuditoria,
   formatTicketNumber,
+  generateUniqueSku,
+  isSkuTaken,
+  isStockLow,
   isValidPin4,
+  parseEditableUnitPrice,
 } from './posLogic';
-import { CarritoItem, VentaInterna } from '../types/pos';
+import {
+  detectDateInText,
+  detectTimeInText,
+  detectTotalAmountInText,
+  getNowColombiaInput,
+  parsePedidoOcrText,
+} from './pedidoParser';
+import {
+  getRemainingLockoutSeconds,
+  hashPin,
+  hashPinSync,
+  registerFailedPinAttempt,
+  verifyPinAgainstHash,
+} from './pinSecurity';
+import { CarritoItem, PedidoLlegada, ProductoInterno, VentaInterna } from '../types/pos';
 
 test('formatTicketNumber formats internal consecutive ticket without "Factura"', () => {
   assert.equal(formatTicketNumber(126), 'Ticket #000126');
@@ -232,5 +251,122 @@ test('buildJsonBackup creates valid JSON summary without IVA sales breakdown', (
   const parsed = JSON.parse(raw);
   assert.equal(parsed.regimen, 'Código 49 - No responsable de IVA');
   assert.equal(parsed.productosCount, 14);
+});
+
+test('SKU uniqueness, auto-generation, services stock exclusion, and editable prices', () => {
+  const catalog: ProductoInterno[] = [
+    {
+      id: 's1',
+      codigoBarras: '',
+      sku: 'IMP-COLOR',
+      nombre: 'Impresión Color',
+      categoria: 'Impresión y Copias',
+      proveedorId: 'p1',
+      unidadCompra: 'Servicio',
+      unidadVenta: 'Impresión',
+      factorConversion: 1,
+      costoUnitarioConIva: 0,
+      precioVentaFinal: 600,
+      stockActual: 0,
+      stockMinimo: 0,
+      esServicio: true,
+      precioVariable: true,
+      activo: true,
+      updatedAt: '',
+    },
+    {
+      id: 'a1',
+      codigoBarras: '',
+      sku: 'ART-001',
+      nombre: 'Esfero',
+      categoria: 'Escritura y Marcadores',
+      proveedorId: 'p1',
+      unidadCompra: 'Caja',
+      unidadVenta: 'Unidad',
+      factorConversion: 12,
+      costoUnitarioConIva: 700,
+      precioVentaFinal: 1200,
+      stockActual: 2,
+      stockMinimo: 5,
+      activo: true,
+      updatedAt: '',
+    },
+  ];
+
+  assert.equal(isSkuTaken(catalog, 'imp-color'), true);
+  assert.equal(isSkuTaken(catalog, 'IMP-COLOR', 's1'), false);
+  assert.equal(isSkuTaken(catalog, 'CUA-100C'), false);
+  assert.equal(generateUniqueSku(catalog, false), 'ART-002');
+  assert.equal(generateUniqueSku(catalog, true), 'SRV-001');
+
+  assert.equal(isStockLow(0, 0, true), false);
+  assert.equal(isStockLow(2, 5, false), true);
+
+  assert.equal(parseEditableUnitPrice('800'), 800);
+  assert.equal(parseEditableUnitPrice('$1.000'), 1000);
+  assert.equal(parseEditableUnitPrice('0'), null);
+  assert.equal(parseEditableUnitPrice(''), null);
+});
+
+test('pedidoParser detects Colombia date/time formats and falls back cleanly', () => {
+  assert.equal(detectDateInText('Remisión fecha 21/12/2026'), '2026-12-21');
+  assert.equal(detectTimeInText('Llegada 10:30 am'), '10:30');
+  assert.equal(detectTimeInText('Entrega 2:15 pm'), '14:15');
+  assert.equal(detectTimeInText('Hora 14:00'), '14:00');
+  assert.equal(detectTotalAmountInText('TOTAL: $185.000'), 185000);
+
+  const detected = parsePedidoOcrText('Distribuidora Escolar\nFecha 21/12/2026 10:30 am\nTotal $45.000');
+  assert.equal(detected.origenFecha, 'foto');
+  assert.equal(detected.fechaHoraInput, '2026-12-21T10:30');
+  assert.equal(detected.valorTotal, 45000);
+
+  const fallback = parsePedidoOcrText('Nota sin fecha legible');
+  assert.equal(fallback.origenFecha, 'sistema');
+  assert.equal(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(getNowColombiaInput()), true);
+});
+
+test('pinSecurity hashes identically via WebCrypto and pure JS fallback and locks after 5 failures', async () => {
+  const syncHash = hashPinSync('4829');
+  const asyncHash = await hashPin('4829');
+  assert.equal(syncHash, asyncHash);
+  assert.equal(syncHash.length, 64);
+  assert.equal(await verifyPinAgainstHash('4829', asyncHash), true);
+  assert.equal(await verifyPinAgainstHash('0000', asyncHash), false);
+
+  let state = { failedAttempts: 0, lockedUntil: 0 };
+  for (let i = 0; i < 4; i++) {
+    state = registerFailedPinAttempt(state, 1000);
+    assert.equal(getRemainingLockoutSeconds(state, 1000), 0);
+  }
+  state = registerFailedPinAttempt(state, 1000);
+  assert.equal(getRemainingLockoutSeconds(state, 1000), 30);
+});
+
+test('filterPedidos filters by status, date, and search query', () => {
+  const list: PedidoLlegada[] = [
+    {
+      id: '1',
+      proveedor: 'Papelera Central',
+      productosNotas: '5 resmas carta',
+      fechaHoraLlegada: '2026-12-21T10:30',
+      origenFecha: 'foto',
+      estado: 'Pendiente / En camino',
+      creadoPor: 'Candelaria Pérez García',
+      creadoEn: '',
+    },
+    {
+      id: '2',
+      proveedor: 'La Escolar',
+      productosNotas: '2 cajas marcadores',
+      fechaHoraLlegada: '2026-12-20T14:00',
+      origenFecha: 'sistema',
+      estado: 'Recibido',
+      creadoPor: 'Mateo',
+      creadoEn: '',
+    },
+  ];
+  assert.equal(filterPedidos(list, { estado: 'Recibido' }).length, 1);
+  assert.equal(filterPedidos(list, { fecha: '2026-12-21' }).length, 1);
+  assert.equal(filterPedidos(list, { busqueda: 'resmas' }).length, 1);
 });
 

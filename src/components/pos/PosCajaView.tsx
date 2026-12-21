@@ -9,6 +9,7 @@ import {
   Loader2,
   Minus,
   Package,
+  Pencil,
   Plus,
   ReceiptText,
   ScanBarcode,
@@ -26,23 +27,21 @@ import {
   ProductoInterno,
   VentaInterna,
 } from '../../types/pos';
-import {
-  CATEGORIAS_PRODUCTO,
-  IMG_CUADERNOS,
-  IMG_ESCRITURA,
-  IMG_PAPEL_OFICINA,
-} from '../../data/candyfeSeed';
+import { CATEGORIAS_PRODUCTO } from '../../data/candyfeSeed';
 import { formatCOP } from '../../utils/formatters';
 import {
   calculateCashChange,
   calculateSaleTotals,
   formatTicketNumber,
   isStockLow,
+  parseEditableUnitPrice,
 } from '../../utils/posLogic';
+import { ProductoAvatar } from './ProductoAvatar';
 
 interface PosCajaViewProps {
   config: ConfiguracionNegocio;
   productos: ProductoInterno[];
+  productoFotos: Record<string, string>;
   clientes: ClienteInterno[];
   carrito: CarritoItem[];
   setCarrito: React.Dispatch<React.SetStateAction<CarritoItem[]>>;
@@ -53,25 +52,10 @@ interface PosCajaViewProps {
   onOpenInventario: () => void;
 }
 
-/**
- * Resuelve la imagen de un producto incluso si localStorage conservó una ruta antigua.
- */
-function resolveProductImage(product: ProductoInterno): string {
-  const raw = product.imagen || '';
-  if (raw.startsWith('data:') || raw.startsWith('http') || raw.startsWith('/assets/')) {
-    return raw;
-  }
-  if (raw.includes('cuaderno')) return IMG_CUADERNOS;
-  if (raw.includes('escritura')) return IMG_ESCRITURA;
-  if (raw.includes('papel_oficina')) return IMG_PAPEL_OFICINA;
-  if (product.categoria === 'Cuadernos y Libros') return IMG_CUADERNOS;
-  if (product.categoria === 'Escritura y Marcadores') return IMG_ESCRITURA;
-  return IMG_PAPEL_OFICINA;
-}
-
 export function PosCajaView({
   config,
   productos,
+  productoFotos,
   clientes,
   carrito,
   setCarrito,
@@ -101,12 +85,14 @@ export function PosCajaView({
   const [newCliCorreo, setNewCliCorreo] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+  const [editingPriceVal, setEditingPriceVal] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const activeProducts = useMemo(() => productos.filter((p) => p.activo), [productos]);
 
   const lowStockProducts = useMemo(
-    () => activeProducts.filter((p) => isStockLow(p.stockActual, p.stockMinimo)),
+    () => activeProducts.filter((p) => isStockLow(p.stockActual, p.stockMinimo, p.esServicio)),
     [activeProducts]
   );
 
@@ -114,8 +100,8 @@ export function PosCajaView({
     const q = busqueda.trim().toLowerCase();
     const list = activeProducts.filter((p) => {
       if (categoria !== 'Todas' && p.categoria !== categoria) return false;
-      const isOut = p.stockActual <= 0;
-      const isLow = isStockLow(p.stockActual, p.stockMinimo);
+      const isOut = !p.esServicio && p.stockActual <= 0;
+      const isLow = isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
       if (estadoFiltro === 'Disponibles' && isOut) return false;
       if (estadoFiltro === 'Bajo stock' && (!isLow || isOut)) return false;
       if (estadoFiltro === 'Agotados' && !isOut) return false;
@@ -133,7 +119,13 @@ export function PosCajaView({
       if (orden === 'stock') return a.stockActual - b.stockActual;
       if (orden === 'urgencia') {
         const score = (p: ProductoInterno) =>
-          p.stockActual <= 0 ? 0 : isStockLow(p.stockActual, p.stockMinimo) ? 1 : 2;
+          p.esServicio
+            ? 3
+            : p.stockActual <= 0
+              ? 0
+              : isStockLow(p.stockActual, p.stockMinimo, p.esServicio)
+                ? 1
+                : 2;
         return score(a) - score(b) || a.stockActual - b.stockActual;
       }
       return a.nombre.localeCompare(b.nombre, 'es');
@@ -208,7 +200,7 @@ export function PosCajaView({
     productos.find((p) => p.id === productId);
 
   const addToCart = (product: ProductoInterno) => {
-    if (product.stockActual <= 0) {
+    if (!product.esServicio && product.stockActual <= 0) {
       onNotify('warning', `${product.nombre} está agotado. Registra una compra en Inventario.`);
       return;
     }
@@ -216,7 +208,7 @@ export function PosCajaView({
     setCarrito((prev) => {
       const existing = prev.find((i) => i.productId === product.id);
       if (existing) {
-        if (existing.cantidad + 1 > product.stockActual) {
+        if (!product.esServicio && existing.cantidad + 1 > product.stockActual) {
           onNotify('warning', `Solo quedan ${product.stockActual} ${product.unidadVenta}(s) disponibles.`);
           return prev;
         }
@@ -233,7 +225,9 @@ export function PosCajaView({
           unidadVenta: product.unidadVenta,
           cantidad: 1,
           valorUnitario: product.precioVentaFinal,
-          stockDisponible: product.stockActual,
+          stockDisponible: product.esServicio ? 999999 : product.stockActual,
+          esServicio: Boolean(product.esServicio),
+          precioVariable: Boolean(product.precioVariable),
         },
       ];
     });
@@ -245,9 +239,10 @@ export function PosCajaView({
         .map((item) => {
           if (item.productId !== productId) return item;
           const prod = productos.find((p) => p.id === productId);
-          const maxStock = prod ? prod.stockActual : item.stockDisponible;
+          const isService = Boolean(item.esServicio || prod?.esServicio);
+          const maxStock = isService ? 999999 : prod ? prod.stockActual : item.stockDisponible;
           const next = item.cantidad + delta;
-          if (next > maxStock) {
+          if (!isService && next > maxStock) {
             onNotify('warning', `Stock disponible máximo: ${maxStock}.`);
             return item;
           }
@@ -257,7 +252,36 @@ export function PosCajaView({
     );
   };
 
+  const applyCartUnitPrice = (productId: string, newPrice: number) => {
+    const valid = parseEditableUnitPrice(String(newPrice));
+    if (valid === null) {
+      onNotify('error', 'El precio unitario debe ser un número entero mayor a $0.');
+      return false;
+    }
+    setCarrito((prev) =>
+      prev.map((item) => (item.productId === productId ? { ...item, valorUnitario: valid } : item))
+    );
+    return true;
+  };
+
+  const commitInlinePrice = (productId: string) => {
+    const valid = parseEditableUnitPrice(editingPriceVal);
+    if (valid === null) {
+      onNotify('error', 'El precio unitario debe ser un número entero mayor a $0.');
+      return;
+    }
+    setCarrito((prev) =>
+      prev.map((item) => (item.productId === productId ? { ...item, valorUnitario: valid } : item))
+    );
+    setEditingPriceId(null);
+    setEditingPriceVal('');
+  };
+
   const removeFromCart = (productId: string) => {
+    if (editingPriceId === productId) {
+      setEditingPriceId(null);
+      setEditingPriceVal('');
+    }
     setCarrito((prev) => prev.filter((i) => i.productId !== productId));
   };
 
@@ -486,25 +510,110 @@ export function PosCajaView({
           carrito.map((item) => {
             const subtotal = Math.round(item.cantidad * item.valorUnitario);
             const product = findProductById(item.productId);
-            const thumb = product ? resolveProductImage(product) : IMG_PAPEL_OFICINA;
+            const avatarProd = product || {
+              id: item.productId,
+              sku: item.sku,
+              nombre: item.nombre,
+              categoria: 'Miscelánea' as const,
+              esServicio: item.esServicio,
+            };
             return (
               <div
                 key={item.productId}
                 className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-xs space-y-1.5"
               >
                 <div className="flex items-start gap-2">
-                  <img
-                    src={thumb}
-                    alt={item.nombre}
-                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-[#F7F9FC]"
-                  />
+                  <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-[#F7F9FC]">
+                    <ProductoAvatar
+                      producto={avatarProd}
+                      fotosMap={productoFotos}
+                      variant="thumb"
+                    />
+                  </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-[#0A2540] leading-snug line-clamp-2">
                       {item.nombre}
                     </p>
-                    <p className="text-xs text-[#5B6770] tabular-nums mt-0.5">
-                      {formatCOP(item.valorUnitario)} c/u · {item.unidadVenta}
-                    </p>
+                    {editingPriceId === item.productId ? (
+                      <div className="mt-1 flex items-center gap-1 flex-wrap">
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          autoFocus
+                          aria-label={`Nuevo precio unitario de ${item.nombre}`}
+                          value={editingPriceVal}
+                          onChange={(e) => setEditingPriceVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitInlinePrice(item.productId);
+                            } else if (e.key === 'Escape') {
+                              setEditingPriceId(null);
+                              setEditingPriceVal('');
+                            }
+                          }}
+                          className="w-24 h-7 px-2 rounded-md border border-[#1E5EFF] bg-white text-xs font-bold text-[#0A2540] tabular-nums focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => commitInlinePrice(item.productId)}
+                          aria-label="Aplicar precio"
+                          className="h-7 px-2 rounded-md bg-[#1E5EFF] text-white text-[11px] font-bold inline-flex items-center"
+                        >
+                          <Check size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPriceId(null);
+                            setEditingPriceVal('');
+                          }}
+                          aria-label="Cancelar edición de precio"
+                          className="h-7 px-1.5 rounded-md border border-slate-300 bg-white text-[#5B6770] text-[11px]"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPriceId(item.productId);
+                          setEditingPriceVal(String(item.valorUnitario));
+                        }}
+                        title="Haz clic para editar el precio unitario"
+                        className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-[#1E5EFF] hover:underline tabular-nums"
+                      >
+                        <span>{formatCOP(item.valorUnitario)} c/u</span>
+                        <Pencil size={11} />
+                        <span className="text-[#5B6770] font-normal">· {item.unidadVenta}</span>
+                      </button>
+                    )}
+
+                    {(item.precioVariable || product?.precioVariable) && (
+                      <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                        {[600, 800, 1000].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              applyCartUnitPrice(item.productId, preset);
+                              if (editingPriceId === item.productId) {
+                                setEditingPriceVal(String(preset));
+                              }
+                            }}
+                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold tabular-nums transition-colors ${
+                              item.valorUnitario === preset
+                                ? 'bg-[#1E5EFF] border-[#1E5EFF] text-white'
+                                : 'bg-[#EAF1FF] border-[#DCE6FA] text-[#1E5EFF] hover:bg-[#DCE6FA]'
+                            }`}
+                          >
+                            {formatCOP(preset)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -826,9 +935,9 @@ export function PosCajaView({
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2.5 lg:gap-3">
               {filteredProducts.map((p) => {
                 const inCartQty = getQtyInCart(p.id);
-                const isOut = p.stockActual <= 0;
-                const isLow = isStockLow(p.stockActual, p.stockMinimo);
-                const photo = resolveProductImage(p);
+                const isService = Boolean(p.esServicio);
+                const isOut = !isService && p.stockActual <= 0;
+                const isLow = isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
 
                 return (
                   <div
@@ -842,13 +951,13 @@ export function PosCajaView({
                     }`}
                   >
                     <div>
-                      {/* Compact product photo banner */}
+                      {/* Compact product photo or distinctive visual card */}
                       <div className="relative w-full h-24 lg:h-28 rounded-lg overflow-hidden bg-[#F7F9FC] border border-slate-100">
-                        <img
-                          src={photo}
-                          alt={p.nombre}
-                          loading="lazy"
-                          className={`w-full h-full object-cover ${isOut ? 'grayscale opacity-60' : ''}`}
+                        <ProductoAvatar
+                          producto={p}
+                          fotosMap={productoFotos}
+                          variant="card"
+                          muted={isOut}
                         />
                         {isOut && (
                           <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-md bg-[#1B1F24] text-white text-[10px] font-extrabold tracking-wide">
@@ -878,11 +987,20 @@ export function PosCajaView({
                       {/* Blue final price (NO IVA) */}
                       <p className="mt-1 text-base lg:text-lg leading-tight font-extrabold text-[#1E5EFF] tabular-nums">
                         {formatCOP(p.precioVentaFinal)}
+                        {p.precioVariable ? (
+                          <span className="ml-1 text-[10px] font-bold text-[#B54708] align-middle">
+                            variable
+                          </span>
+                        ) : null}
                       </p>
 
-                      {/* Green / Red / Gray stock tag + conversion factor */}
+                      {/* Green / Red / Service tag */}
                       <div className="mt-1.5 flex items-center flex-wrap gap-1">
-                        {isOut ? (
+                        {isService ? (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#EAF1FF] border border-[#DCE6FA] text-[#1E5EFF] text-[10px] font-bold">
+                            Servicio · sin stock
+                          </span>
+                        ) : isOut ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-200 border border-slate-300 text-[#1B1F24] text-[10px] font-extrabold tracking-wide">
                             AGOTADO · 0
                           </span>
@@ -983,11 +1101,14 @@ export function PosCajaView({
               ) : (
                 lowStockProducts.map((p) => (
                   <div key={p.id} className="px-5 py-3 flex items-center gap-3">
-                    <img
-                      src={resolveProductImage(p)}
-                      alt={p.nombre}
-                      className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
-                    />
+                    <div className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-[#F7F9FC]">
+                      <ProductoAvatar
+                        producto={p}
+                        fotosMap={productoFotos}
+                        variant="thumb"
+                        muted={p.stockActual <= 0}
+                      />
+                    </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-bold text-[#0A2540] truncate">{p.nombre}</p>
                       <p className="text-xs text-[#B42318] font-semibold tabular-nums">

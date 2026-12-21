@@ -1,8 +1,10 @@
+import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,7 +30,7 @@ interface VentaRequestBody {
 async function startServer() {
   const app = express();
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.header('Access-Control-Allow-Origin', '*');
@@ -87,6 +89,119 @@ async function startServer() {
       fechaVenta: new Date().toISOString(),
       nota: 'Comprobante interno de control. No discrimina IVA ni constituye factura electrónica.',
     });
+  });
+
+  // Lectura opcional con IA para notas a mano o fotos borrosas de pedidos/llegadas
+  app.post('/api/pedidos/leer-ia', async (req: Request, res: Response) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        ok: false,
+        error:
+          'La lectura con IA no está configurada en este entorno. Usa OCR local o completa los datos manualmente.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { base64?: string; mimeType?: string };
+    const base64 = typeof body.base64 === 'string' ? body.base64.trim() : '';
+    const mimeType =
+      typeof body.mimeType === 'string' && /^image\/(png|jpe?g|webp)$/i.test(body.mimeType)
+        ? body.mimeType.toLowerCase() === 'image/jpg'
+          ? 'image/jpeg'
+          : body.mimeType.toLowerCase()
+        : 'image/jpeg';
+
+    if (!base64) {
+      res.status(400).json({
+        ok: false,
+        error: 'Sube una imagen válida (PNG, JPG o WEBP) antes de leer con IA.',
+      });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction:
+          'Eres un asistente para una miscelánea y papelería en Colombia. Lee la foto de una remisión, recibo o nota de pedido (impresa o a mano). Extrae proveedor/remitente, lista clara de productos o notas, valor total numérico en COP (sin puntos ni símbolos) si aparece, fecha en formato YYYY-MM-DD solo si es claramente legible y hora en formato HH:mm (24h) solo si es claramente legible. Si no ves fecha u hora con certeza, deja esos campos vacíos.',
+        input: [
+          {
+            type: 'image',
+            mime_type: mimeType,
+            data: base64,
+          },
+          {
+            type: 'text',
+            text: 'Extrae los datos del pedido o llegada de mercancía en formato JSON.',
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              proveedor: { type: 'string' },
+              productosNotas: { type: 'string' },
+              valorTotal: { type: 'number' },
+              fechaYmd: { type: 'string' },
+              hora24: { type: 'string' },
+              textoCrudo: { type: 'string' },
+            },
+            required: ['proveedor', 'productosNotas', 'valorTotal', 'fechaYmd', 'hora24', 'textoCrudo'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim();
+      if (!raw) {
+        res.status(502).json({
+          ok: false,
+          error: 'No se obtuvo texto legible de la imagen. Puedes completar los datos manualmente.',
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(raw) as {
+        proveedor?: string;
+        productosNotas?: string;
+        valorTotal?: number;
+        fechaYmd?: string;
+        hora24?: string;
+        textoCrudo?: string;
+      };
+
+      res.status(200).json({
+        ok: true,
+        data: {
+          proveedor: String(parsed.proveedor || '').trim(),
+          productosNotas: String(parsed.productosNotas || '').trim(),
+          valorTotal:
+            typeof parsed.valorTotal === 'number' && parsed.valorTotal > 0
+              ? Math.round(parsed.valorTotal)
+              : null,
+          fechaYmd: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.fechaYmd || ''))
+            ? String(parsed.fechaYmd)
+            : '',
+          hora24: /^\d{2}:\d{2}$/.test(String(parsed.hora24 || '')) ? String(parsed.hora24) : '',
+          textoCrudo: String(parsed.textoCrudo || '').trim(),
+        },
+      });
+    } catch (err) {
+      console.error('Error en /api/pedidos/leer-ia:', err);
+      res.status(502).json({
+        ok: false,
+        error:
+          'No se pudo procesar la imagen con IA en este momento. Usa OCR local o completa los datos manualmente.',
+      });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

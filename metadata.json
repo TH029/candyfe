@@ -2,5 +2,5 @@
   "name": "CandyFe Papelería",
   "description": "Sistema POS interno de ventas, inventario con factor de conversión, cierre de caja y fiados para MISELANEA Y PAPELERIA CANDYFE (Código 49 - No responsable de IVA).",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
