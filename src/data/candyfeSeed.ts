@@ -17,6 +17,18 @@ import imgEscrituraSet from '../assets/images/prod_escritura_set_1796271803635.j
 import imgPapelOficina from '../assets/images/prod_papel_oficina_1796271803781.jpg';
 import avatarLauraAdmin from '../assets/images/avatar_laura_admin_1796271801524.jpg';
 
+export const APP_VERSION = '2.0.0';
+
+export const BILLETERAS_TRANSFERENCIA = [
+  'Nequi',
+  'Daviplata',
+  'Bancolombia',
+  'Otro',
+] as const;
+
+export const DENOMINACIONES_BILLETES_COP = [100000, 50000, 20000, 10000, 5000, 2000, 1000] as const;
+export const DENOMINACIONES_MONEDAS_COP = [1000, 500, 200, 100, 50] as const;
+
 export const IMG_CUADERNOS = imgCuadernoUniversitario;
 export const IMG_ESCRITURA = imgEscrituraSet;
 export const IMG_PAPEL_OFICINA = imgPapelOficina;

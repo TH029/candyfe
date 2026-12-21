@@ -210,4 +210,218 @@
   .print-ticket-container.print-format-carta .print-ticket-footer {
     font-size: 10.5px !important;
   }
+
+  /* Tirilla corta de cierre de caja (reutiliza #candyfe-dynamic-page; POS-58 con 48mm útil) */
+  body.candyfe-printing-close > #root {
+    display: none !important;
+  }
+
+  body.candyfe-printing-close .print-close-modal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    display: block !important;
+    height: auto !important;
+  }
+
+  body.candyfe-printing-close .print-close-modal-card {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: none !important;
+    max-height: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  body.candyfe-printing-close .print-close-scroll {
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .print-close-ticket {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 auto !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    height: auto !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-close-ticket * {
+    color: #000000 !important;
+  }
+
+  .print-close-ticket.print-close-58mm {
+    width: 48mm !important;
+    max-width: 48mm !important;
+    padding: 1mm 0.5mm !important;
+    font-size: 8.5px !important;
+    line-height: 1.22 !important;
+  }
+
+  .print-close-ticket.print-close-80mm {
+    width: 72mm !important;
+    max-width: 72mm !important;
+    padding: 1.5mm 1mm !important;
+    font-size: 10.5px !important;
+    line-height: 1.25 !important;
+  }
+
+  /* Impresión genérica por portal (relevo, abono, cotización, etiquetas, calibración) */
+  body.candyfe-printing-portal > #root {
+    display: none !important;
+  }
+
+  body.candyfe-printing-portal .print-portal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    display: block !important;
+    height: auto !important;
+  }
+
+  body.candyfe-printing-portal .print-portal-card {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: none !important;
+    max-height: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  body.candyfe-printing-portal .print-portal-scroll {
+    padding: 0 !important;
+    background: #FFFFFF !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .print-portal-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 auto !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    height: auto !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-portal-sheet * {
+    color: #000000 !important;
+    background-color: transparent !important;
+  }
+
+  .print-portal-sheet.print-portal-58mm {
+    width: 48mm !important;
+    max-width: 48mm !important;
+    padding: 1mm 0.5mm !important;
+    font-size: 8.5px !important;
+    line-height: 1.22 !important;
+  }
+
+  .print-portal-sheet.print-portal-80mm {
+    width: 72mm !important;
+    max-width: 72mm !important;
+    padding: 1.5mm 1mm !important;
+    font-size: 10.5px !important;
+    line-height: 1.25 !important;
+  }
+
+  .print-portal-sheet.print-portal-carta {
+    width: 100% !important;
+    max-width: 190mm !important;
+    padding: 5mm 6mm !important;
+    font-size: 11px !important;
+    line-height: 1.3 !important;
+  }
+
+  html.candyfe-dark,
+  html.candyfe-dark body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    filter: none !important;
+  }
+}
+
+/* Tamaño de texto grande opcional (no afecta impresión) */
+@media screen {
+  html.candyfe-text-lg {
+    font-size: 112.5%;
+  }
+
+  /* Tema oscuro opcional — alto contraste, desactivado automáticamente en @media print */
+  html.candyfe-dark {
+    color-scheme: dark;
+    background-color: #0B1220;
+    color: #E2E8F0;
+  }
+
+  html.candyfe-dark body {
+    background-color: #0B1220;
+    color: #E2E8F0;
+  }
+
+  html.candyfe-dark .bg-\[\#F7F9FC\],
+  html.candyfe-dark .bg-\[\#F5F7FA\],
+  html.candyfe-dark .bg-slate-50,
+  html.candyfe-dark .bg-slate-100 {
+    background-color: #0F172A !important;
+  }
+
+  html.candyfe-dark .bg-white {
+    background-color: #162033 !important;
+    color: #E2E8F0;
+  }
+
+  html.candyfe-dark .bg-slate-200\/70,
+  html.candyfe-dark .bg-slate-200 {
+    background-color: #1E293B !important;
+  }
+
+  html.candyfe-dark .border-slate-200,
+  html.candyfe-dark .border-slate-300,
+  html.candyfe-dark .border-slate-100 {
+    border-color: #293548 !important;
+  }
+
+  html.candyfe-dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+  html.candyfe-dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #293548 !important;
+  }
+
+  html.candyfe-dark .text-\[\#0A2540\],
+  html.candyfe-dark .text-\[\#1B1F24\],
+  html.candyfe-dark .text-slate-700,
+  html.candyfe-dark .text-slate-800 {
+    color: #F1F5F9 !important;
+  }
+
+  html.candyfe-dark .text-\[\#5B6770\],
+  html.candyfe-dark .text-slate-600,
+  html.candyfe-dark .text-slate-500 {
+    color: #94A3B8 !important;
+  }
+
+  html.candyfe-dark input,
+  html.candyfe-dark select,
+  html.candyfe-dark textarea {
+    background-color: #0F172A !important;
+    color: #F1F5F9 !important;
+    border-color: #334155 !important;
+  }
 }

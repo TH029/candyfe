@@ -31,7 +31,13 @@ export function ComprobanteModal({
   onClose,
   onNewSale,
 }: ComprobanteModalProps) {
-  const [formato, setFormato] = useState<'80mm' | '58mm' | 'carta'>('80mm');
+  const [formato, setFormato] = useState<'80mm' | '58mm' | 'carta'>(
+    config.formatoReciboDefecto === '58mm' ||
+      config.formatoReciboDefecto === '80mm' ||
+      config.formatoReciboDefecto === 'carta'
+      ? config.formatoReciboDefecto
+      : '58mm'
+  );
   const hasAutoPrintedRef = useRef<string | null>(null);
 
   // Inyecta y reemplaza un único <style id="candyfe-dynamic-page"> para @page según formato
@@ -185,11 +191,37 @@ export function ComprobanteModal({
               </p>
               <p>
                 <strong>Pago:</strong> {venta.metodoPago}
+                {(venta.metodoPago === 'Transferencia' || venta.metodoPago === 'Mixto') &&
+                venta.billeteraTransferencia
+                  ? ` (${venta.billeteraTransferencia})`
+                  : ''}
               </p>
-              {venta.estado === 'Anulada' && (
-                <p className="text-[#B42318] font-bold pt-1">
-                  *** COMPROBANTE ANULADO ***
+              {(venta.metodoPago === 'Transferencia' || venta.metodoPago === 'Mixto') &&
+                venta.referenciaTransferencia && (
+                  <p className="break-words">
+                    <strong>Ref.:</strong> {venta.referenciaTransferencia}
+                  </p>
+                )}
+              {venta.metodoPago === 'Mixto' && (
+                <p className="tabular-nums">
+                  Efec.: {formatCOP(venta.montoEfectivo || 0)} · Transf.:{' '}
+                  {formatCOP(venta.montoTransferencia || 0)}
                 </p>
+              )}
+              {(venta.metodoPago === 'Transferencia' || venta.metodoPago === 'Mixto') &&
+                venta.transferenciaVerificada && (
+                  <p className="text-[10px] font-semibold">Transferencia verificada en app</p>
+                )}
+              {venta.estado === 'Anulada' && (
+                <div className="text-[#B42318] font-bold pt-1 space-y-0.5 break-words">
+                  <p>*** COMPROBANTE ANULADO ***</p>
+                  {venta.motivoAnulacion && (
+                    <p className="font-normal">Motivo: {venta.motivoAnulacion}</p>
+                  )}
+                  {venta.anuladaEn && (
+                    <p className="font-normal">Fecha anulación: {formatDateTimeCO(venta.anuladaEn)}</p>
+                  )}
+                </div>
               )}
             </div>
 
@@ -221,6 +253,29 @@ export function ComprobanteModal({
 
             {/* Totals (NO IVA) */}
             <div className="border-t border-b border-dashed border-slate-400 py-2.5 space-y-1">
+              {typeof venta.subtotalBruto === 'number' &&
+                ((venta.descuentoCop || 0) > 0 || (venta.redondeoCop || 0) !== 0) && (
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span>Subtotal</span>
+                    <span className="tabular-nums">{formatCOP(venta.subtotalBruto)}</span>
+                  </div>
+                )}
+              {(venta.descuentoCop || 0) > 0 && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="break-words">
+                    Descuento{venta.descuentoMotivo ? ` (${venta.descuentoMotivo})` : ''}
+                  </span>
+                  <span className="tabular-nums whitespace-nowrap">
+                    -{formatCOP(venta.descuentoCop || 0)}
+                  </span>
+                </div>
+              )}
+              {(venta.redondeoCop || 0) !== 0 && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span>Ajuste redondeo</span>
+                  <span className="tabular-nums">{formatCOP(venta.redondeoCop || 0)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-sm font-extrabold">
                 <span>TOTAL A PAGAR</span>
                 <span className="tabular-nums">{formatCOP(venta.totalPagar)}</span>
@@ -237,15 +292,33 @@ export function ComprobanteModal({
                   </div>
                 </>
               )}
+              {venta.metodoPago === 'Mixto' && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span>Efectivo / Transf.</span>
+                  <span className="tabular-nums">
+                    {formatCOP(venta.montoEfectivo || 0)} / {formatCOP(venta.montoTransferencia || 0)}
+                  </span>
+                </div>
+              )}
               {venta.metodoPago === 'Fiado' && (
                 <p className="text-[11px] font-semibold text-slate-700 pt-0.5">
                   Registrado como saldo fiado / crédito interno.
                 </p>
               )}
+              {venta.devoluciones && venta.devoluciones.length > 0 && (
+                <div className="pt-1 border-t border-dotted border-slate-400 text-[10px] space-y-0.5">
+                  <p className="font-bold">Devoluciones parciales registradas:</p>
+                  {venta.devoluciones.map((d) => (
+                    <p key={d.id} className="break-words tabular-nums">
+                      -{formatCOP(d.totalDevuelto)} ({d.medioReembolso}) · {d.motivo}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
 
             {venta.observaciones && (
-              <p className="mt-2.5 text-[11px] text-slate-700">
+              <p className="mt-2.5 text-[11px] text-slate-700 break-words">
                 <strong>Nota:</strong> {venta.observaciones}
               </p>
             )}

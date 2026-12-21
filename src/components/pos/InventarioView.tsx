@@ -2,32 +2,59 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ClipboardCheck,
+  Clock,
+  Copy,
+  Download,
   Edit3,
+  FileSpreadsheet,
   ImagePlus,
+  Layers,
   Loader2,
+  Lock,
   Package,
+  PackageMinus,
   Plus,
+  Printer,
   Search,
+  Star,
+  Tag,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
   CategoriaProducto,
+  ComboComponente,
   CompraProveedor,
+  FormatoRecibo,
+  MermaInventario,
+  OrigenPagoCompra,
   ProductoInterno,
   Proveedor,
+  VentaInterna,
 } from '../../types/pos';
 import { CATEGORIAS_PRODUCTO } from '../../data/candyfeSeed';
 import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
 import { compressProductImage } from '../../utils/imageUtils';
 import {
+  buildInventoryCsvTemplate,
   calculatePurchaseConversion,
   calculateUnitMargin,
   calculateWeightedAverageCost,
+  copyTextWithFallback,
   generateUniqueSku,
+  getComboAvailableStock,
+  getDormantProducts,
+  getExpirationStatus,
+  getSuggestedRestockOrder,
+  InventoryCsvDiffRow,
   isSkuTaken,
   isStockLow,
+  parseAndDiffInventoryCsv,
 } from '../../utils/posLogic';
+import { verifyPinAgainstHash } from '../../utils/pinSecurity';
+import { PrintTicketPortal } from './PrintTicketPortal';
 import { ProductoAvatar, resolveProductoPhotoSrc } from './ProductoAvatar';
 
 export type ProductoFotoAction =
@@ -40,12 +67,23 @@ interface InventarioViewProps {
   productoFotos: Record<string, string>;
   proveedores: Proveedor[];
   compras: CompraProveedor[];
+  ventas?: VentaInterna[];
+  mermas?: MermaInventario[];
+  canSeeCosts?: boolean;
+  diasStockDormido?: 60 | 90;
+  allowedPinHashes?: string[];
+  atendidoPor?: string;
   onSaveProducto: (
     prod: ProductoInterno,
     fotoAction: ProductoFotoAction,
     previousImagenId?: string
   ) => void;
   onRegistrarCompra: (compra: CompraProveedor, nuevoCostoPromedio: number) => void;
+  onAddMerma?: (merma: MermaInventario) => void;
+  onBatchImportCsv?: (rows: InventoryCsvDiffRow[]) => void;
+  onAdjustStockConteo?: (
+    adjustments: Array<{ productId: string; nuevoStock: number; motivo: string }>
+  ) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
@@ -54,15 +92,25 @@ export function InventarioView({
   productoFotos,
   proveedores,
   compras,
+  ventas = [],
+  mermas = [],
+  canSeeCosts = false,
+  diasStockDormido = 60,
+  allowedPinHashes = [],
+  atendidoPor = 'Propietaria',
   onSaveProducto,
   onRegistrarCompra,
+  onAddMerma,
+  onBatchImportCsv,
+  onAdjustStockConteo,
   onNotify,
 }: InventarioViewProps) {
-  const [tab, setTab] = useState<'existencias' | 'compras'>('existencias');
+  const [tab, setTab] = useState<'existencias' | 'compras' | 'mermas'>('existencias');
   const [busqueda, setBusqueda] = useState('');
   const [soloBajoStock, setSoloBajoStock] = useState(false);
+  const [soloDormidos, setSoloDormidos] = useState(false);
 
-  // Modal Compra por caja/paquete (Factor de conversión)
+  // Modal Compra por caja/paquete
   const [compraOpen, setCompraOpen] = useState(false);
   const [compraProdId, setCompraProdId] = useState(productos[0]?.id || '');
   const [compraProvId, setCompraProvId] = useState(proveedores[0]?.id || '');
@@ -70,6 +118,7 @@ export function InventarioView({
   const [compraEmpaques, setCompraEmpaques] = useState('1');
   const [compraFactor, setCompraFactor] = useState('12');
   const [compraTotalConIva, setCompraTotalConIva] = useState('28560');
+  const [compraOrigenPago, setCompraOrigenPago] = useState<OrigenPagoCompra>('Transferencia / Externo');
   const [compraObs, setCompraObs] = useState('');
 
   // Modal Nuevo / Editar producto
@@ -89,28 +138,91 @@ export function InventarioView({
   const [pMinStock, setPMinStock] = useState('6');
   const [pEsServicio, setPEsServicio] = useState(false);
   const [pPrecioVariable, setPPrecioVariable] = useState(false);
+  const [pFavorito, setPFavorito] = useState(false);
+  const [pCantMinMay, setPCantMinMay] = useState('');
+  const [pPrecioMay, setPPrecioMay] = useState('');
+  const [pFechaVenc, setPFechaVenc] = useState('');
+  const [pEsCombo, setPEsCombo] = useState(false);
+  const [pComponentes, setPComponentes] = useState<ComboComponente[]>([]);
+  const [comboAddId, setComboAddId] = useState('');
+  const [comboAddQty, setComboAddQty] = useState('1');
   const [pendingFoto, setPendingFoto] = useState<
     { type: 'keep' } | { type: 'set'; dataUrl: string; approxKb: number } | { type: 'remove' }
   >({ type: 'keep' });
   const [isProcessingFoto, setIsProcessingFoto] = useState(false);
   const fotoInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Modal Imprimir etiquetas
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [labelFormat, setLabelFormat] = useState<FormatoRecibo>('carta');
+  const [selectedLabelIds, setSelectedLabelIds] = useState<Record<string, boolean>>({});
+  const [labelsPreviewOpen, setLabelsPreviewOpen] = useState(false);
+
+  // Modal Pedido sugerido (15 días)
+  const [sugeridoOpen, setSugeridoOpen] = useState(false);
+
+  // Modal Merma / daño / consumo interno
+  const [mermaOpen, setMermaOpen] = useState(false);
+  const [mermaProdId, setMermaProdId] = useState('');
+  const [mermaCantidad, setMermaCantidad] = useState('1');
+  const [mermaMotivo, setMermaMotivo] = useState<'Daño' | 'Vencimiento' | 'Consumo interno' | 'Pérdida' | 'Ajuste conteo'>('Daño');
+  const [mermaNota, setMermaNota] = useState('');
+
+  // Modal Importación CSV masiva
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvDiff, setCsvDiff] = useState<InventoryCsvDiffRow[] | null>(null);
+  const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
+  const [csvPin, setCsvPin] = useState('');
+  const [csvError, setCsvError] = useState('');
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modal Conteo físico
+  const [conteoOpen, setConteoOpen] = useState(false);
+  const [conteoValues, setConteoValues] = useState<Record<string, string>>({});
+  const [conteoMotivo, setConteoMotivo] = useState('Conteo físico periódico');
+
   const productosFisicos = useMemo(
-    () => productos.filter((p) => !p.esServicio),
+    () => productos.filter((p) => !p.esServicio && !p.esCombo),
     [productos]
   );
 
-  const lowCount = useMemo(
+  const lowProducts = useMemo(
     () =>
-      productos.filter((p) => p.activo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio))
-        .length,
+      productos.filter(
+        (p) => p.activo && !p.esCombo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio)
+      ),
+    [productos]
+  );
+
+  const dormantProducts = useMemo(
+    () => getDormantProducts({ productos, ventas, dias: diasStockDormido }),
+    [productos, ventas, diasStockDormido]
+  );
+  const dormantMap = useMemo(
+    () => new Map(dormantProducts.map((d) => [d.id, d.diasSinVenta])),
+    [dormantProducts]
+  );
+
+  const suggestedOrder = useMemo(
+    () => getSuggestedRestockOrder({ productos, ventas, diasObjetivo: 15 }),
+    [productos, ventas]
+  );
+
+  const capitalInmovilizado = useMemo(
+    () =>
+      productos
+        .filter((p) => p.activo && !p.esServicio && !p.esCombo)
+        .reduce((sum, p) => sum + Math.max(0, p.stockActual) * Math.max(0, p.costoUnitarioConIva), 0),
     [productos]
   );
 
   const filtered = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return productos.filter((p) => {
-      if (soloBajoStock && !isStockLow(p.stockActual, p.stockMinimo, p.esServicio)) return false;
+      if (soloBajoStock && (p.esCombo || !isStockLow(p.stockActual, p.stockMinimo, p.esServicio))) {
+        return false;
+      }
+      if (soloDormidos && !dormantMap.has(p.id)) return false;
       if (!q) return true;
       return (
         p.nombre.toLowerCase().includes(q) ||
@@ -119,7 +231,7 @@ export function InventarioView({
         p.categoria.toLowerCase().includes(q)
       );
     });
-  }, [productos, busqueda, soloBajoStock]);
+  }, [productos, busqueda, soloBajoStock, soloDormidos, dormantMap]);
 
   const selectedCompraProd = productos.find((p) => p.id === compraProdId) || null;
   const conversionPreview = calculatePurchaseConversion(
@@ -136,8 +248,10 @@ export function InventarioView({
       )
     : conversionPreview.costoUnitarioConIva;
 
+  const liveMargin = calculateUnitMargin(Number(pPrecioVenta) || 0, Number(pCostoUnit) || 0);
+
   const openCompraForProduct = (prod?: ProductoInterno) => {
-    const target = prod && !prod.esServicio ? prod : productosFisicos[0];
+    const target = prod && !prod.esServicio && !prod.esCombo ? prod : productosFisicos[0];
     if (!target) {
       onNotify('warning', 'Crea primero un producto físico para registrar compras.');
       return;
@@ -148,6 +262,7 @@ export function InventarioView({
     setCompraEmpaques('1');
     setCompraFactor(String(target.factorConversion));
     setCompraTotalConIva(String(Math.round(target.costoUnitarioConIva * target.factorConversion)));
+    setCompraOrigenPago('Transferencia / Externo');
     setCompraObs('');
     setCompraOpen(true);
   };
@@ -195,6 +310,7 @@ export function InventarioView({
       unidadesIngresadas: conv.unidadesIngresadas,
       costoTotalConIva: totalConIva,
       costoUnitarioReal: conv.costoUnitarioConIva,
+      origenPago: compraOrigenPago,
       observaciones: compraObs.trim() || undefined,
     };
 
@@ -219,6 +335,12 @@ export function InventarioView({
       setPMinStock(String(prod.stockMinimo));
       setPEsServicio(Boolean(prod.esServicio));
       setPPrecioVariable(Boolean(prod.precioVariable));
+      setPFavorito(Boolean(prod.favorito));
+      setPCantMinMay(prod.cantidadMinMayorista ? String(prod.cantidadMinMayorista) : '');
+      setPPrecioMay(prod.precioMayorista ? String(prod.precioMayorista) : '');
+      setPFechaVenc(prod.fechaVencimiento || '');
+      setPEsCombo(Boolean(prod.esCombo));
+      setPComponentes(prod.componentesCombo ? [...prod.componentesCombo] : []);
     } else {
       setEditingProd(null);
       setPNombre('');
@@ -235,7 +357,15 @@ export function InventarioView({
       setPMinStock('6');
       setPEsServicio(false);
       setPPrecioVariable(false);
+      setPFavorito(false);
+      setPCantMinMay('');
+      setPPrecioMay('');
+      setPFechaVenc('');
+      setPEsCombo(false);
+      setPComponentes([]);
     }
+    setComboAddId(productosFisicos[0]?.id || '');
+    setComboAddQty('1');
     setPendingFoto({ type: 'keep' });
     setIsProcessingFoto(false);
     if (fotoInputRef.current) fotoInputRef.current.value = '';
@@ -270,6 +400,18 @@ export function InventarioView({
     if (fotoInputRef.current) fotoInputRef.current.value = '';
   };
 
+  const handleAddComboComp = () => {
+    if (!comboAddId) return;
+    const qty = Math.max(1, Math.floor(Number(comboAddQty) || 1));
+    setPComponentes((prev) => {
+      const idx = prev.findIndex((c) => c.productId === comboAddId);
+      if (idx >= 0) {
+        return prev.map((c, i) => (i === idx ? { ...c, cantidad: c.cantidad + qty } : c));
+      }
+      return [...prev, { productId: comboAddId, cantidad: qty }];
+    });
+  };
+
   const handleSaveProdForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (pNombre.trim().length < 3) {
@@ -289,6 +431,11 @@ export function InventarioView({
       onNotify('error', 'El precio de venta final debe ser mayor a 0.');
       return;
     }
+    if (pEsCombo && pComponentes.length === 0) {
+      onNotify('error', 'Agrega al menos un componente físico al combo/kit.');
+      return;
+    }
+
     const finalSku = skuInput || generateUniqueSku(productos, pEsServicio);
     const prodId = editingProd?.id || `${pEsServicio ? 'srv' : 'prod'}-${Date.now()}`;
     const prevImagenId = editingProd?.imagenId;
@@ -312,6 +459,9 @@ export function InventarioView({
         ? undefined
         : editingProd?.imagen;
 
+    const minMay = Math.floor(Number(pCantMinMay) || 0);
+    const precioMay = Math.round(Number(pPrecioMay) || 0);
+
     const prod: ProductoInterno = {
       id: prodId,
       nombre: pNombre.trim(),
@@ -319,15 +469,21 @@ export function InventarioView({
       codigoBarras: pBarcode.trim(),
       categoria: pCat,
       proveedorId: pProv,
-      unidadCompra: pEsServicio ? 'Servicio' : pUnidadCompra.trim() || 'Caja',
-      unidadVenta: pUnidadVenta.trim() || (pEsServicio ? 'Servicio' : 'Unidad'),
-      factorConversion: pEsServicio ? 1 : Math.max(1, Math.floor(Number(pFactor) || 1)),
+      unidadCompra: pEsServicio ? 'Servicio' : pEsCombo ? 'Combo' : pUnidadCompra.trim() || 'Caja',
+      unidadVenta: pUnidadVenta.trim() || (pEsServicio ? 'Servicio' : pEsCombo ? 'Kit' : 'Unidad'),
+      factorConversion: pEsServicio || pEsCombo ? 1 : Math.max(1, Math.floor(Number(pFactor) || 1)),
       costoUnitarioConIva: Math.max(0, Math.round(Number(pCostoUnit) || 0)),
       precioVentaFinal: precio,
-      stockActual: pEsServicio ? 0 : Math.max(0, Number(pStock) || 0),
-      stockMinimo: pEsServicio ? 0 : Math.max(0, Number(pMinStock) || 0),
+      stockActual: pEsServicio || pEsCombo ? 0 : Math.max(0, Number(pStock) || 0),
+      stockMinimo: pEsServicio || pEsCombo ? 0 : Math.max(0, Number(pMinStock) || 0),
       esServicio: pEsServicio,
       precioVariable: pPrecioVariable,
+      favorito: pFavorito,
+      cantidadMinMayorista: minMay >= 2 && precioMay > 0 ? minMay : undefined,
+      precioMayorista: minMay >= 2 && precioMay > 0 ? precioMay : undefined,
+      fechaVencimiento: !pEsServicio && pFechaVenc ? pFechaVenc : undefined,
+      esCombo: !pEsServicio && pEsCombo,
+      componentesCombo: !pEsServicio && pEsCombo ? pComponentes : undefined,
       imagen: nextImagen,
       imagenId: nextImagenId,
       activo: true,
@@ -336,6 +492,153 @@ export function InventarioView({
     onSaveProducto(prod, fotoAction, prevImagenId);
     setProdModalOpen(false);
   };
+
+  const handleCopyStockBajo = async () => {
+    if (lowProducts.length === 0) {
+      onNotify('info', 'No hay artículos con stock bajo.');
+      return;
+    }
+    const lines = [
+      '*LISTA STOCK BAJO · CANDYFE*',
+      ...lowProducts.map(
+        (p) => `• ${p.nombre} (${p.sku}): ${p.stockActual} und (mín ${p.stockMinimo})`
+      ),
+    ];
+    const ok = await copyTextWithFallback(lines.join('\n'));
+    if (ok) onNotify('success', 'Lista de stock bajo copiada para WhatsApp.');
+    else onNotify('warning', 'No se pudo copiar automáticamente.');
+  };
+
+  const handleCopySugerido = async () => {
+    if (suggestedOrder.length === 0) return;
+    const lines = [
+      '*PEDIDO SUGERIDO (15 DÍAS) · CANDYFE*',
+      ...suggestedOrder.map(
+        (row) => `• ${row.producto.nombre}: pedir ${row.sugeridoUnidades} und (${row.motivo})`
+      ),
+    ];
+    const ok = await copyTextWithFallback(lines.join('\n'));
+    if (ok) onNotify('success', 'Pedido sugerido copiado para WhatsApp.');
+    else onNotify('warning', 'No se pudo copiar automáticamente.');
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const csv = buildInventoryCsvTemplate(productos);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'candyfe-plantilla-inventario.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    onNotify('success', 'Plantilla CSV descargada.');
+  };
+
+  const handleSelectCsvFile = async (file?: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseAndDiffInventoryCsv(text, productos);
+      if (parsed.ok === false) {
+        setCsvDiff(null);
+        setCsvError(parsed.error);
+        return;
+      }
+      setCsvDiff(parsed.rows);
+      setCsvWarnings(parsed.warnings);
+      setCsvError('');
+      setCsvPin('');
+    } catch {
+      setCsvError('No se pudo leer el archivo CSV.');
+    } finally {
+      if (csvInputRef.current) csvInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmCsvImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvDiff || !onBatchImportCsv) return;
+    if (allowedPinHashes.length > 0) {
+      let ok = false;
+      for (const h of allowedPinHashes) {
+        if (await verifyPinAgainstHash(csvPin, h)) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) {
+        setCsvError('PIN de Propietaria / Administrador incorrecto.');
+        setCsvPin('');
+        return;
+      }
+    }
+    onBatchImportCsv(csvDiff);
+    setCsvOpen(false);
+    setCsvDiff(null);
+    setCsvPin('');
+    setCsvError('');
+  };
+
+  const handleSubmitMerma = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddMerma) return;
+    const prod = productos.find((p) => p.id === mermaProdId);
+    const qty = Math.max(0, Math.floor(Number(mermaCantidad) || 0));
+    if (!prod || prod.esServicio || prod.esCombo || qty <= 0) {
+      onNotify('error', 'Selecciona un artículo físico y una cantidad válida.');
+      return;
+    }
+    onAddMerma({
+      id: `mrm-${Date.now()}`,
+      fecha: new Date().toISOString(),
+      productoId: prod.id,
+      productoNombre: prod.nombre,
+      cantidad: qty,
+      motivo: mermaMotivo,
+      nota: mermaNota.trim() || undefined,
+      costoEstimado: Math.round(qty * Math.max(0, prod.costoUnitarioConIva || 0)),
+      registradoPor: atendidoPor,
+    });
+    setMermaOpen(false);
+    setMermaCantidad('1');
+    setMermaNota('');
+  };
+
+  const handleOpenConteo = () => {
+    const init: Record<string, string> = {};
+    productosFisicos.forEach((p) => {
+      init[p.id] = String(p.stockActual);
+    });
+    setConteoValues(init);
+    setConteoMotivo('Conteo físico periódico');
+    setConteoOpen(true);
+  };
+
+  const handleSaveConteo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAdjustStockConteo) return;
+    const adjustments: Array<{ productId: string; nuevoStock: number; motivo: string }> = [];
+    for (const p of productosFisicos) {
+      const next = Math.max(0, Math.floor(Number(conteoValues[p.id]) || 0));
+      if (next !== p.stockActual) {
+        adjustments.push({ productId: p.id, nuevoStock: next, motivo: conteoMotivo.trim() || 'Conteo físico' });
+      }
+    }
+    if (adjustments.length === 0) {
+      onNotify('info', 'No hay diferencias respecto al stock registrado.');
+      setConteoOpen(false);
+      return;
+    }
+    onAdjustStockConteo(adjustments);
+    setConteoOpen(false);
+  };
+
+  const labelProducts = useMemo(
+    () => productos.filter((p) => selectedLabelIds[p.id]),
+    [productos, selectedLabelIds]
+  );
 
   const previewProd = {
     id: editingProd?.id || 'nuevo-preview',
@@ -364,32 +667,114 @@ export function InventarioView({
             Inventario con factor de conversión
           </h2>
           <p className="text-sm text-slate-600">
-            Compra por caja o paquete con IVA incluido (mayor costo) y vende por unidad a precio final único.
+            Compras c/IVA incluido, combos/kits, precios mayoristas, mermas, etiquetas y conteo físico.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canSeeCosts && (
+            <div className="px-3 py-1.5 rounded-lg bg-[#EAF1FF] border border-[#DCE6FA] text-right tabular-nums mr-1">
+              <p className="text-[10px] font-semibold text-slate-600">Capital inmovilizado</p>
+              <p className="text-sm font-extrabold text-[#1E5EFF]">
+                {formatCOP(capitalInmovilizado)}
+              </p>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => openCompraForProduct()}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <ArrowDownToLine size={16} />
-            <span>Registrar compra (caja/paquete)</span>
+            <ArrowDownToLine size={15} />
+            <span>Registrar compra</span>
           </button>
           <button
             type="button"
             onClick={() => openProdModal()}
-            className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#0A2540] text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[#0A2540] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <Plus size={16} />
+            <Plus size={15} />
             <span>Nuevo artículo</span>
           </button>
         </div>
       </div>
 
+      {/* Herramientas rápidas */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            const init: Record<string, boolean> = {};
+            filtered.slice(0, 12).forEach((p) => {
+              init[p.id] = true;
+            });
+            setSelectedLabelIds(init);
+            setLabelsOpen(true);
+          }}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+        >
+          <Tag size={13} className="text-[#1E5EFF]" />
+          <span>Etiquetas</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleCopyStockBajo}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+        >
+          <Copy size={13} className="text-[#027A48]" />
+          <span>Stock bajo (WhatsApp)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSugeridoOpen(true)}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+        >
+          <Package size={13} className="text-[#1E5EFF]" />
+          <span>Pedido sugerido 15d ({suggestedOrder.length})</span>
+        </button>
+        {onAddMerma && (
+          <button
+            type="button"
+            onClick={() => {
+              setMermaProdId(productosFisicos[0]?.id || '');
+              setMermaOpen(true);
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#B42318] inline-flex items-center gap-1.5"
+          >
+            <PackageMinus size={13} />
+            <span>Merma / daño</span>
+          </button>
+        )}
+        {onAdjustStockConteo && (
+          <button
+            type="button"
+            onClick={handleOpenConteo}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+          >
+            <ClipboardCheck size={13} className="text-[#1E5EFF]" />
+            <span>Conteo físico</span>
+          </button>
+        )}
+        {onBatchImportCsv && (
+          <button
+            type="button"
+            onClick={() => {
+              setCsvDiff(null);
+              setCsvWarnings([]);
+              setCsvError('');
+              setCsvPin('');
+              setCsvOpen(true);
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0A2540] inline-flex items-center gap-1.5"
+          >
+            <FileSpreadsheet size={13} className="text-[#027A48]" />
+            <span>Importar CSV</span>
+          </button>
+        )}
+      </div>
+
       {/* Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
         <button
           type="button"
           onClick={() => setTab('existencias')}
@@ -406,13 +791,22 @@ export function InventarioView({
             tab === 'compras' ? 'bg-white text-[#0A2540] shadow-xs' : 'text-slate-600'
           }`}
         >
-          Compras a proveedores ({compras.length})
+          Compras ({compras.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('mermas')}
+          className={`px-4 py-1.5 rounded-md text-xs font-bold whitespace-nowrap ${
+            tab === 'mermas' ? 'bg-white text-[#0A2540] shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          Mermas ({mermas.length})
         </button>
       </div>
 
-      {tab === 'existencias' ? (
+      {tab === 'existencias' && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl p-3">
             <div className="relative flex-1 min-w-[220px]">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -434,7 +828,19 @@ export function InventarioView({
               }`}
             >
               <AlertTriangle size={14} />
-              <span>Solo stock bajo ({lowCount})</span>
+              <span>Stock bajo ({lowProducts.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSoloDormidos((v) => !v)}
+              className={`h-9 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                soloDormidos
+                  ? 'bg-[#FFFAEB] border-[#F79009] text-[#B54708]'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Clock size={14} />
+              <span>Dormido +{diasStockDormido}d ({dormantProducts.length})</span>
             </button>
           </div>
 
@@ -445,17 +851,25 @@ export function InventarioView({
                   <tr>
                     <th className="py-2 px-3">Artículo</th>
                     <th className="py-2 px-3">Conversión</th>
-                    <th className="py-2 px-3 text-right">Costo unitario de compra</th>
+                    {canSeeCosts && (
+                      <th className="py-2 px-3 text-right">Costo unit. c/IVA</th>
+                    )}
                     <th className="py-2 px-3 text-right">Precio final</th>
-                    <th className="py-2 px-3 text-right">Margen</th>
+                    {canSeeCosts && (
+                      <th className="py-2 px-3 text-right">Margen</th>
+                    )}
                     <th className="py-2 px-3 text-right">Stock</th>
                     <th className="py-2 px-3 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {filtered.map((p) => {
-                    const low = isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
+                    const comboStock = p.esCombo ? getComboAvailableStock(p, productos) : null;
+                    const low = !p.esCombo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
                     const margin = calculateUnitMargin(p.precioVentaFinal, p.costoUnitarioConIva);
+                    const exp = getExpirationStatus(p.fechaVencimiento);
+                    const dormantDays = dormantMap.get(p.id);
+
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-2 px-3">
@@ -465,20 +879,49 @@ export function InventarioView({
                                 producto={p}
                                 fotosMap={productoFotos}
                                 variant="table"
-                                muted={!p.esServicio && p.stockActual <= 0}
+                                muted={!p.esServicio && !p.esCombo && p.stockActual <= 0}
                               />
                             </div>
                             <div className="min-w-0">
-                              <div className="flex items-center flex-wrap gap-1.5">
+                              <div className="flex items-center flex-wrap gap-1">
+                                {p.favorito && (
+                                  <Star size={12} className="text-amber-500 fill-amber-400 shrink-0" />
+                                )}
                                 <p className="font-bold text-[#0A2540]">{p.nombre}</p>
                                 {p.esServicio && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#EAF1FF] text-[#1E5EFF] text-[10px] font-bold">
                                     Servicio
                                   </span>
                                 )}
+                                {p.esCombo && (
+                                  <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-bold inline-flex items-center gap-0.5">
+                                    <Layers size={10} /> Combo
+                                  </span>
+                                )}
                                 {p.precioVariable && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#FFFAEB] text-[#B54708] text-[10px] font-bold">
-                                    Precio variable
+                                    Precio var.
+                                  </span>
+                                )}
+                                {p.cantidadMinMayorista && p.precioMayorista && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[10px] font-bold">
+                                    x{p.cantidadMinMayorista}+ {formatCOP(p.precioMayorista)}
+                                  </span>
+                                )}
+                                {exp.status !== 'none' && exp.status !== 'ok' && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                      exp.status === 'vencido'
+                                        ? 'bg-[#FEF3F2] text-[#B42318]'
+                                        : 'bg-[#FFFAEB] text-[#B54708]'
+                                    }`}
+                                  >
+                                    {exp.status === 'vencido' ? 'Vencido' : `Vence en ${exp.dias}d`}
+                                  </span>
+                                )}
+                                {dormantDays !== undefined && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                    {dormantDays === null ? 'Sin ventas' : `${dormantDays}d sin venta`}
                                   </span>
                                 )}
                               </div>
@@ -492,6 +935,10 @@ export function InventarioView({
                         <td className="py-2 px-3 text-xs text-slate-700 whitespace-nowrap">
                           {p.esServicio ? (
                             <span className="text-slate-500 italic">No descuenta stock</span>
+                          ) : p.esCombo ? (
+                            <span className="text-purple-700 font-semibold">
+                              {p.componentesCombo?.length || 0} componente(s)
+                            </span>
                           ) : (
                             <>
                               1 {p.unidadCompra} ={' '}
@@ -500,23 +947,37 @@ export function InventarioView({
                             </>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                          {p.esServicio ? '—' : formatCOP(p.costoUnitarioConIva)}
-                        </td>
+                        {canSeeCosts && (
+                          <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
+                            {p.esServicio ? '—' : formatCOP(p.costoUnitarioConIva)}
+                          </td>
+                        )}
                         <td className="py-2 px-3 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
                           {formatCOP(p.precioVentaFinal)}
                           {p.precioVariable ? '*' : ''}
                         </td>
-                        <td className="py-2 px-3 text-right tabular-nums text-xs text-[#027A48] font-semibold whitespace-nowrap">
-                          {p.esServicio
-                            ? '—'
-                            : `${formatCOP(margin.gananciaPesos)} (${margin.margenPorcentaje}%)`}
-                        </td>
+                        {canSeeCosts && (
+                          <td
+                            className={`py-2 px-3 text-right tabular-nums text-xs font-semibold whitespace-nowrap ${
+                              margin.gananciaPesos < 0
+                                ? 'text-[#B42318]'
+                                : margin.margenPorcentaje < 15 && !p.esServicio
+                                  ? 'text-[#B54708]'
+                                  : 'text-[#027A48]'
+                            }`}
+                          >
+                            {p.esServicio
+                              ? '—'
+                              : `${formatCOP(margin.gananciaPesos)} (${margin.margenPorcentaje}%)`}
+                          </td>
+                        )}
                         <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
                           {p.esServicio ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[11px] font-bold">
                               Servicio
                             </span>
+                          ) : p.esCombo ? (
+                            <span className="font-bold text-purple-700">{comboStock} kits</span>
                           ) : (
                             <>
                               <span
@@ -532,13 +993,13 @@ export function InventarioView({
                         </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            {!p.esServicio && (
+                            {!p.esServicio && !p.esCombo && (
                               <button
                                 type="button"
                                 onClick={() => openCompraForProduct(p)}
                                 className="px-2 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
                               >
-                                + Ingresar {p.unidadCompra}
+                                + Ingresar
                               </button>
                             )}
                             <button
@@ -559,7 +1020,9 @@ export function InventarioView({
             </div>
           </div>
         </>
-      ) : (
+      )}
+
+      {tab === 'compras' && (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
@@ -568,15 +1031,18 @@ export function InventarioView({
                   <th className="py-3 px-4">Fecha</th>
                   <th className="py-3 px-4">Proveedor / Ref</th>
                   <th className="py-3 px-4">Artículo</th>
+                  <th className="py-3 px-4">Origen pago</th>
                   <th className="py-3 px-4 text-right">Ingreso</th>
                   <th className="py-3 px-4 text-right">Total c/IVA</th>
-                  <th className="py-3 px-4 text-right">Costo unit. real</th>
+                  {canSeeCosts && (
+                    <th className="py-3 px-4 text-right">Costo unit. real</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {compras.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                    <td colSpan={canSeeCosts ? 7 : 6} className="py-10 text-center text-slate-500">
                       Aún no hay compras registradas.
                     </td>
                   </tr>
@@ -591,6 +1057,17 @@ export function InventarioView({
                         <p className="text-xs text-slate-500 font-mono">{c.referencia}</p>
                       </td>
                       <td className="py-3 px-4 font-medium text-[#0A2540]">{c.productoNombre}</td>
+                      <td className="py-3 px-4 text-xs whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold ${
+                            c.origenPago === 'Efectivo de caja'
+                              ? 'bg-[#FEF3F2] text-[#B42318]'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {c.origenPago || 'Transferencia / Externo'}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-right tabular-nums text-xs whitespace-nowrap">
                         {c.cantidadEmpaques} {c.unidadCompra}(s) × {c.factorConversion} ={' '}
                         <strong className="text-[#027A48]">+{c.unidadesIngresadas} und</strong>
@@ -598,9 +1075,11 @@ export function InventarioView({
                       <td className="py-3 px-4 text-right tabular-nums font-semibold whitespace-nowrap">
                         {formatCOP(c.costoTotalConIva)}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
-                        {formatCOP(c.costoUnitarioReal)}
-                      </td>
+                      {canSeeCosts && (
+                        <td className="py-3 px-4 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
+                          {formatCOP(c.costoUnitarioReal)}
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -610,7 +1089,51 @@ export function InventarioView({
         </div>
       )}
 
-      {/* Modal: Registrar compra con factor de conversión */}
+      {tab === 'mermas' && (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                <tr>
+                  <th className="py-3 px-4">Fecha</th>
+                  <th className="py-3 px-4">Artículo</th>
+                  <th className="py-3 px-4 text-right">Cantidad</th>
+                  <th className="py-3 px-4">Motivo</th>
+                  <th className="py-3 px-4">Registró</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {mermas.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-500">
+                      Sin mermas, daños ni consumos internos registrados.
+                    </td>
+                  </tr>
+                ) : (
+                  mermas.map((m) => (
+                    <tr key={m.id}>
+                      <td className="py-2.5 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatDateTimeCO(m.fecha)}
+                      </td>
+                      <td className="py-2.5 px-4 font-semibold text-[#0A2540]">{m.productoNombre}</td>
+                      <td className="py-2.5 px-4 text-right font-bold text-[#B42318] tabular-nums">
+                        -{m.cantidad}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs">
+                        <span className="font-semibold text-[#0A2540]">{m.motivo}</span>
+                        {m.nota && <span className="block text-slate-500">{m.nota}</span>}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-600">{m.registradoPor}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Registrar compra con factor de conversión y origen de pago */}
       {compraOpen && (
         <div
           className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4"
@@ -694,6 +1217,35 @@ export function InventarioView({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ¿De dónde salió el dinero?
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['Transferencia / Externo', 'Efectivo de caja'] as const).map((op) => (
+                    <button
+                      key={op}
+                      type="button"
+                      onClick={() => setCompraOrigenPago(op)}
+                      className={`h-9 rounded-lg border text-xs font-bold ${
+                        compraOrigenPago === op
+                          ? op === 'Efectivo de caja'
+                            ? 'bg-[#FEF3F2] border-[#F04438] text-[#B42318]'
+                            : 'bg-[#EAF1FF] border-[#1E5EFF] text-[#1E5EFF]'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {op}
+                    </button>
+                  ))}
+                </div>
+                {compraOrigenPago === 'Efectivo de caja' && (
+                  <p className="mt-1 text-[11px] text-[#B42318]">
+                    Este monto se restará automáticamente del efectivo esperado en el cierre de caja de hoy.
+                  </p>
+                )}
+              </div>
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label htmlFor="compra-empaques" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -736,7 +1288,6 @@ export function InventarioView({
                 </div>
               </div>
 
-              {/* Cálculo en vivo */}
               <div
                 data-testid="conversion-preview"
                 className="rounded-lg border border-blue-200 bg-[#EAF1FF]/70 p-3 space-y-1 text-xs text-[#0A2540]"
@@ -746,14 +1297,18 @@ export function InventarioView({
                   <span>Unidades que entran al stock:</span>
                   <strong className="text-[#027A48]">+{conversionPreview.unidadesIngresadas} unidades</strong>
                 </div>
-                <div className="flex justify-between tabular-nums">
-                  <span>Costo unitario real de esta compra:</span>
-                  <strong className="text-[#1E5EFF]">{formatCOP(conversionPreview.costoUnitarioConIva)}</strong>
-                </div>
-                <div className="flex justify-between tabular-nums">
-                  <span>Nuevo costo promedio ponderado:</span>
-                  <strong>{formatCOP(weightedPreview)}</strong>
-                </div>
+                {canSeeCosts && (
+                  <>
+                    <div className="flex justify-between tabular-nums">
+                      <span>Costo unitario real de esta compra:</span>
+                      <strong className="text-[#1E5EFF]">{formatCOP(conversionPreview.costoUnitarioConIva)}</strong>
+                    </div>
+                    <div className="flex justify-between tabular-nums">
+                      <span>Nuevo costo promedio ponderado:</span>
+                      <strong>{formatCOP(weightedPreview)}</strong>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div>
@@ -771,7 +1326,7 @@ export function InventarioView({
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setCompraOpen(false)}
@@ -801,7 +1356,7 @@ export function InventarioView({
             onSubmit={handleSaveProdForm}
             className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h3 className="text-base font-bold text-[#0A2540]">
                 {editingProd ? 'Editar artículo' : 'Nuevo artículo'}
               </h3>
@@ -815,7 +1370,7 @@ export function InventarioView({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3 text-sm">
-              {/* Foto opcional del artículo o tarjeta visual distintiva */}
+              {/* Foto opcional */}
               <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200">
                 <div className="w-16 h-16 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-white">
                   <ProductoAvatar
@@ -833,7 +1388,7 @@ export function InventarioView({
                         ? `Lista para guardar (~${pendingFoto.approxKb} KB, se guarda al confirmar).`
                         : pendingFoto.type === 'remove'
                           ? 'Se quitará la foto al guardar y se mostrará el ícono distintivo.'
-                          : 'PNG, JPG o WEBP. Si no subes foto, tendrá su propia tarjeta con ícono y color.'}
+                          : 'PNG, JPG o WEBP. Se optimiza y guarda en este computador.'}
                     </p>
                   </div>
                   <div className="flex items-center flex-wrap gap-1.5">
@@ -885,10 +1440,7 @@ export function InventarioView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label
-                    htmlFor="prod-sku"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
+                  <label htmlFor="prod-sku" className="block text-xs font-semibold text-slate-700 mb-1">
                     SKU (Código interno)
                   </label>
                   <input
@@ -896,18 +1448,12 @@ export function InventarioView({
                     type="text"
                     value={pSku}
                     onChange={(e) => setPSku(e.target.value)}
-                    placeholder="Ej: CUA-100C, ESF-AZUL, IMP-COLOR"
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono placeholder:text-slate-400"
+                    placeholder="Auto si queda vacío"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono"
                   />
-                  <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                    Código corto interno para identificar el producto o servicio (ej: CUA-100C, ESF-AZUL, IMP-COLOR). Opcional: si lo dejas vacío, se genera automático.
-                  </p>
                 </div>
                 <div>
-                  <label
-                    htmlFor="prod-barcode"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
+                  <label htmlFor="prod-barcode" className="block text-xs font-semibold text-slate-700 mb-1">
                     Código de barras
                   </label>
                   <input
@@ -916,17 +1462,14 @@ export function InventarioView({
                     value={pBarcode}
                     onChange={(e) => setPBarcode(e.target.value)}
                     placeholder="Ej: 770123400001"
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono placeholder:text-slate-400"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono"
                   />
-                  <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                    Opcional: número del empaque / escáner
-                  </p>
                 </div>
               </div>
 
-              {/* Tipo: Servicio & Precio variable */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200">
-                <label className="flex items-start gap-2 text-xs font-semibold text-[#0A2540] cursor-pointer">
+              {/* Flags: Servicio, Precio variable, Favorito, Combo */}
+              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200 text-xs">
+                <label className="flex items-center gap-2 font-semibold text-[#0A2540] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={pEsServicio}
@@ -934,35 +1477,111 @@ export function InventarioView({
                       const next = e.target.checked;
                       setPEsServicio(next);
                       if (next) {
+                        setPEsCombo(false);
                         setPCat('Impresión y Copias');
                         setPUnidadVenta('Impresión');
                       }
                     }}
-                    className="mt-0.5 w-4 h-4 accent-[#1E5EFF]"
+                    className="w-4 h-4 accent-[#1E5EFF]"
                   />
-                  <span>
-                    Es un servicio
-                    <span className="block font-normal text-[11px] text-slate-500">
-                      Nunca descuenta stock ni se marca agotado
-                    </span>
-                  </span>
+                  <span>Es un servicio</span>
                 </label>
-
-                <label className="flex items-start gap-2 text-xs font-semibold text-[#0A2540] cursor-pointer">
+                <label className="flex items-center gap-2 font-semibold text-[#0A2540] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={pPrecioVariable}
                     onChange={(e) => setPPrecioVariable(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-[#1E5EFF]"
+                    className="w-4 h-4 accent-[#1E5EFF]"
                   />
-                  <span>
-                    Precio variable
-                    <span className="block font-normal text-[11px] text-slate-500">
-                      Muestra botones rápidos en el carrito ($600 / $800 / $1.000)
-                    </span>
-                  </span>
+                  <span>Precio variable</span>
                 </label>
+                <label className="flex items-center gap-2 font-semibold text-[#0A2540] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pFavorito}
+                    onChange={(e) => setPFavorito(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500"
+                  />
+                  <span>Favorito en Caja</span>
+                </label>
+                {!pEsServicio && (
+                  <label className="flex items-center gap-2 font-semibold text-purple-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pEsCombo}
+                      onChange={(e) => setPEsCombo(e.target.checked)}
+                      className="w-4 h-4 accent-purple-600"
+                    />
+                    <span>Es Combo / Kit</span>
+                  </label>
+                )}
               </div>
+
+              {/* Constructor Combo / Kit */}
+              {!pEsServicio && pEsCombo && (
+                <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2 text-xs">
+                  <p className="font-bold text-purple-900">Componentes del Combo / Kit</p>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={comboAddId}
+                      onChange={(e) => setComboAddId(e.target.value)}
+                      className="flex-1 h-9 px-2 rounded-lg border border-purple-200 bg-white"
+                    >
+                      {productosFisicos
+                        .filter((x) => x.id !== editingProd?.id)
+                        .map((x) => (
+                          <option key={x.id} value={x.id}>
+                            {x.nombre} (stock: {x.stockActual})
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      value={comboAddQty}
+                      onChange={(e) => setComboAddQty(e.target.value)}
+                      className="w-16 h-9 px-2 rounded-lg border border-purple-200 bg-white text-right font-bold tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddComboComp}
+                      className="px-3 h-9 rounded-lg bg-purple-700 text-white font-bold"
+                    >
+                      +
+                    </button>
+                  </div>
+                  {pComponentes.length === 0 ? (
+                    <p className="text-purple-700 italic">Agrega al menos un producto físico.</p>
+                  ) : (
+                    <div className="space-y-1">
+                      {pComponentes.map((comp) => {
+                        const target = productos.find((x) => x.id === comp.productId);
+                        return (
+                          <div
+                            key={comp.productId}
+                            className="flex items-center justify-between bg-white px-2.5 py-1 rounded border border-purple-100"
+                          >
+                            <span>
+                              <strong>{comp.cantidad}×</strong> {target?.nombre || comp.productId}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPComponentes((prev) =>
+                                  prev.filter((c) => c.productId !== comp.productId)
+                                )
+                              }
+                              className="text-[#B42318] font-bold"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -995,7 +1614,7 @@ export function InventarioView({
                 </div>
               </div>
 
-              {!pEsServicio && (
+              {!pEsServicio && !pEsCombo && (
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Und. compra</label>
@@ -1028,20 +1647,22 @@ export function InventarioView({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Costo unitario de compra
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={pEsServicio}
-                    value={pCostoUnit}
-                    onChange={(e) => setPCostoUnit(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
-                  />
-                </div>
+              <div className={`grid ${canSeeCosts ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
+                {canSeeCosts && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Costo unitario c/IVA
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={pEsServicio}
+                      value={pCostoUnit}
+                      onChange={(e) => setPCostoUnit(e.target.value)}
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Precio venta final único *
@@ -1057,8 +1678,60 @@ export function InventarioView({
                 </div>
               </div>
 
-              {!pEsServicio && (
-                <div className="grid grid-cols-2 gap-3">
+              {/* Margen en vivo + alerta no bloqueante */}
+              {canSeeCosts && !pEsServicio && Number(pPrecioVenta) > 0 && Number(pCostoUnit) > 0 && (
+                <div
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 border ${
+                    liveMargin.gananciaPesos < 0
+                      ? 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
+                      : liveMargin.margenPorcentaje < 15
+                        ? 'bg-[#FFFAEB] border-[#FEDF89] text-[#B54708]'
+                        : 'bg-[#ECFDF3] border-[#ABEFC6] text-[#027A48]'
+                  }`}
+                >
+                  <span>
+                    Margen estimado: {formatCOP(liveMargin.gananciaPesos)} ({liveMargin.margenPorcentaje}%)
+                  </span>
+                  {liveMargin.gananciaPesos < 0 ? (
+                    <span className="text-[11px] font-bold">¡Por debajo del costo!</span>
+                  ) : liveMargin.margenPorcentaje < 15 ? (
+                    <span className="text-[11px] font-bold">Margen bajo (&lt;15%)</span>
+                  ) : null}
+                </div>
+              )}
+
+              {/* Precio por volumen / mayorista */}
+              <div className="grid grid-cols-2 gap-3 p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Cant. mín. mayorista (opc.)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    value={pCantMinMay}
+                    onChange={(e) => setPCantMinMay(e.target.value)}
+                    placeholder="Ej: 12"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Precio mayorista unit. (COP)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={pPrecioMay}
+                    onChange={(e) => setPPrecioMay(e.target.value)}
+                    placeholder="Ej: 2600"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {!pEsServicio && !pEsCombo && (
+                <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Stock actual</label>
                     <input
@@ -1079,11 +1752,20 @@ export function InventarioView({
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Vencimiento</label>
+                    <input
+                      type="date"
+                      value={pFechaVenc}
+                      onChange={(e) => setPFechaVenc(e.target.value)}
+                      className="w-full h-10 px-2 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
                 </div>
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setProdModalOpen(false)}
@@ -1096,6 +1778,420 @@ export function InventarioView({
                 className="px-4 py-2 rounded-lg bg-[#1E5EFF] hover:bg-[#164BE0] text-white text-sm font-bold"
               >
                 Guardar artículo
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Selector de etiquetas */}
+      {labelsOpen && (
+        <div className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A2540]">Seleccionar artículos para etiquetas</h3>
+              <button type="button" onClick={() => setLabelsOpen(false)} className="p-1 text-slate-500">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-1.5 text-xs">
+              {productos.map((p) => (
+                <label
+                  key={p.id}
+                  className="flex items-center justify-between gap-2 p-2 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedLabelIds[p.id])}
+                      onChange={(e) =>
+                        setSelectedLabelIds((prev) => ({ ...prev, [p.id]: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#1E5EFF]"
+                    />
+                    <span className="font-semibold text-[#0A2540] truncate">{p.nombre}</span>
+                    <span className="text-slate-400 font-mono text-[10px]">{p.sku}</span>
+                  </span>
+                  <span className="font-bold text-[#1E5EFF] tabular-nums shrink-0">
+                    {formatCOP(p.precioVentaFinal)}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button type="button" onClick={() => setLabelsOpen(false)} className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold">
+                Cerrar
+              </button>
+              <button
+                type="button"
+                disabled={labelProducts.length === 0}
+                onClick={() => {
+                  setLabelsOpen(false);
+                  setLabelsPreviewOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-[#1E5EFF] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Printer size={14} />
+                <span>Vista previa ({labelProducts.length})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Vista previa de etiquetas imprimibles */}
+      {labelsPreviewOpen && (
+        <PrintTicketPortal
+          title={`Etiquetas de góndola / precio (${labelProducts.length})`}
+          formato={labelFormat}
+          availableFormats={['carta', '58mm']}
+          onChangeFormato={setLabelFormat}
+          onClose={() => setLabelsPreviewOpen(false)}
+        >
+          {labelFormat === '58mm' ? (
+            <div className="space-y-2">
+              {labelProducts.map((p) => (
+                <div
+                  key={p.id}
+                  className="border border-dashed border-slate-500 p-2 text-center space-y-0.5"
+                >
+                  <p className="font-bold text-[10px] leading-tight break-words">{p.nombre}</p>
+                  <p className="text-[9px] text-slate-600">{p.sku}</p>
+                  <p className="text-base font-extrabold tabular-nums">
+                    {formatCOP(p.precioVentaFinal)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              {labelProducts.map((p) => (
+                <div
+                  key={p.id}
+                  className="border border-slate-700 p-2.5 text-center space-y-1 break-inside-avoid"
+                >
+                  <p className="font-bold text-[11px] leading-tight">{p.nombre}</p>
+                  <p className="text-[10px] text-slate-600">{p.sku}</p>
+                  <p className="text-lg font-extrabold tabular-nums">
+                    {formatCOP(p.precioVentaFinal)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </PrintTicketPortal>
+      )}
+
+      {/* Modal: Pedido sugerido 15 días */}
+      {sugeridoOpen && (
+        <div className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A2540]">Pedido sugerido (próximos 15 días)</h3>
+              <button type="button" onClick={() => setSugeridoOpen(false)} className="p-1 text-slate-500">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto text-xs space-y-2">
+              {suggestedOrder.length === 0 ? (
+                <p className="text-center text-slate-500 py-6">
+                  Todo el inventario está cubierto según stock mínimo y rotación de 30 días.
+                </p>
+              ) : (
+                suggestedOrder.map((row) => (
+                  <div
+                    key={row.producto.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 bg-[#F7F9FC]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#0A2540] truncate">{row.producto.nombre}</p>
+                      <p className="text-[11px] text-slate-500">{row.motivo}</p>
+                    </div>
+                    <span className="font-extrabold text-[#1E5EFF] tabular-nums shrink-0">
+                      Pedir {row.sugeridoUnidades} und
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button type="button" onClick={() => setSugeridoOpen(false)} className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold">
+                Cerrar
+              </button>
+              <button
+                type="button"
+                disabled={suggestedOrder.length === 0}
+                onClick={handleCopySugerido}
+                className="px-3.5 py-2 rounded-lg bg-[#027A48] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Copy size={13} />
+                <span>Copiar WhatsApp</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Merma / daño / consumo interno */}
+      {mermaOpen && onAddMerma && (
+        <div className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleSubmitMerma} className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-sm p-4 space-y-3 text-sm">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A2540]">Registrar merma / daño</h3>
+              <button type="button" onClick={() => setMermaOpen(false)} className="p-1 text-slate-500">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Descuenta stock físico sin afectar el dinero de caja ni generar venta.
+            </p>
+            <select
+              value={mermaProdId}
+              onChange={(e) => setMermaProdId(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+            >
+              {productosFisicos.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nombre} (stock: {p.stockActual})
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={1}
+                value={mermaCantidad}
+                onChange={(e) => setMermaCantidad(e.target.value)}
+                placeholder="Cantidad"
+                className="h-10 px-3 rounded-lg border border-slate-300 text-right font-bold tabular-nums"
+              />
+              <select
+                value={mermaMotivo}
+                onChange={(e) => setMermaMotivo(e.target.value as 'Daño' | 'Vencimiento' | 'Consumo interno' | 'Pérdida' | 'Ajuste conteo')}
+                className="h-10 px-2 rounded-lg border border-slate-300 bg-white text-xs"
+              >
+                <option value="Daño">Daño</option>
+                <option value="Vencimiento">Vencimiento</option>
+                <option value="Consumo interno">Consumo interno</option>
+                <option value="Pérdida">Pérdida</option>
+                <option value="Ajuste conteo">Ajuste conteo</option>
+              </select>
+            </div>
+            <input
+              type="text"
+              value={mermaNota}
+              onChange={(e) => setMermaNota(e.target.value)}
+              placeholder="Nota opcional"
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setMermaOpen(false)} className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold">
+                Cancelar
+              </button>
+              <button type="submit" className="px-3.5 py-2 rounded-lg bg-[#B42318] text-white text-xs font-bold">
+                Descontar stock
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Importación CSV masiva */}
+      {csvOpen && onBatchImportCsv && (
+        <div className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleConfirmCsvImport} className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A2540]">Plantilla e importación masiva CSV</h3>
+              <button type="button" onClick={() => setCsvOpen(false)} className="p-1 text-slate-500">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadCsvTemplate}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-bold text-[#0A2540]"
+                >
+                  <Download size={14} />
+                  <span>Descargar plantilla CSV actual</span>
+                </button>
+                <input
+                  ref={csvInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => handleSelectCsvFile(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => csvInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#EAF1FF] text-[#1E5EFF] font-bold"
+                >
+                  <Upload size={14} />
+                  <span>Cargar archivo CSV</span>
+                </button>
+              </div>
+
+              {csvError && (
+                <p className="rounded-lg bg-[#FEF3F2] border border-[#FECDCA] px-3 py-2 text-[#B42318] font-semibold">
+                  {csvError}
+                </p>
+              )}
+
+              {csvWarnings.length > 0 && (
+                <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-900">
+                  {csvWarnings.slice(0, 5).map((w, idx) => (
+                    <p key={idx}>{w}</p>
+                  ))}
+                </div>
+              )}
+
+              {csvDiff && (
+                <>
+                  <p className="font-bold text-[#0A2540]">
+                    Vista previa: {csvDiff.filter((r) => r.tipo === 'nuevo').length} nuevo(s),{' '}
+                    {csvDiff.filter((r) => r.tipo === 'actualizar').length} a actualizar.
+                  </p>
+                  <div className="border border-slate-200 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-slate-50 border-b border-slate-200 font-semibold">
+                        <tr>
+                          <th className="py-1.5 px-2">Acción</th>
+                          <th className="py-1.5 px-2">SKU</th>
+                          <th className="py-1.5 px-2">Nombre</th>
+                          <th className="py-1.5 px-2 text-right">Precio</th>
+                          <th className="py-1.5 px-2 text-right">Stock</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 tabular-nums">
+                        {csvDiff.map((row) => (
+                          <tr key={row.sku}>
+                            <td className="py-1 px-2 font-bold">
+                              <span className={row.tipo === 'nuevo' ? 'text-[#027A48]' : 'text-[#1E5EFF]'}>
+                                {row.tipo === 'nuevo' ? 'NUEVO' : 'ACT.'}
+                              </span>
+                            </td>
+                            <td className="py-1 px-2 font-mono">{row.sku}</td>
+                            <td className="py-1 px-2 truncate max-w-[180px]">{row.nombre}</td>
+                            <td className="py-1 px-2 text-right font-bold">
+                              {row.precioAnterior !== undefined && row.precioAnterior !== row.precioNuevo ? (
+                                <span>
+                                  <span className="line-through text-slate-400 mr-1">
+                                    {formatCOP(row.precioAnterior)}
+                                  </span>
+                                  {formatCOP(row.precioNuevo)}
+                                </span>
+                              ) : (
+                                formatCOP(row.precioNuevo)
+                              )}
+                            </td>
+                            <td className="py-1 px-2 text-right">{row.stockNuevo}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div>
+                    <label className="flex items-center gap-1.5 font-semibold text-slate-700 mb-1">
+                      <Lock size={13} />
+                      <span>PIN de Propietaria / Administrador para aplicar cambios *</span>
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      required
+                      value={csvPin}
+                      onChange={(e) => {
+                        setCsvPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        setCsvError('');
+                      }}
+                      placeholder="••••"
+                      className="w-36 h-9 px-3 rounded-lg border border-slate-300 text-center text-base font-bold tracking-[0.35em]"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button type="button" onClick={() => setCsvOpen(false)} className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold">
+                Cancelar
+              </button>
+              {csvDiff && (
+                <button type="submit" className="px-4 py-2 rounded-lg bg-[#1E5EFF] text-white text-xs font-bold">
+                  Aplicar importación
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Conteo físico */}
+      {conteoOpen && onAdjustStockConteo && (
+        <div className="fixed inset-0 z-50 bg-[#0A2540]/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleSaveConteo} className="bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A2540]">Modo conteo físico de inventario</h3>
+              <button type="button" onClick={() => setConteoOpen(false)} className="p-1 text-slate-500">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-2.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Motivo del ajuste</label>
+                <input
+                  type="text"
+                  required
+                  value={conteoMotivo}
+                  onChange={(e) => setConteoMotivo(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                {productosFisicos.map((p) => {
+                  const val = Math.max(0, Math.floor(Number(conteoValues[p.id]) || 0));
+                  const diff = val - p.stockActual;
+                  return (
+                    <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2 bg-white">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-[#0A2540] truncate">{p.nombre}</p>
+                        <p className="text-[10px] text-slate-500">
+                          Sistema: {p.stockActual}
+                          {diff !== 0 && (
+                            <span
+                              className={`ml-1.5 font-bold ${
+                                diff > 0 ? 'text-[#027A48]' : 'text-[#B42318]'
+                              }`}
+                            >
+                              ({diff > 0 ? '+' : ''}
+                              {diff})
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        value={conteoValues[p.id] ?? String(p.stockActual)}
+                        onChange={(e) =>
+                          setConteoValues((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        className="w-20 h-8 px-2 rounded border border-slate-300 text-right font-bold tabular-nums"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button type="button" onClick={() => setConteoOpen(false)} className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold">
+                Cancelar
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-lg bg-[#1E5EFF] text-white text-xs font-bold">
+                Guardar ajustes
               </button>
             </div>
           </form>

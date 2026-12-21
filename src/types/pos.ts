@@ -1,5 +1,6 @@
 export type PosNavSection =
   | 'caja'
+  | 'cotizaciones'
   | 'pedidos'
   | 'comprobantes'
   | 'inventario'
@@ -11,10 +12,18 @@ export type PosNavSection =
 export type BloqueoModo = 'sesion' | 'por_modulo';
 export type EstadoPedido = 'Pendiente / En camino' | 'Recibido';
 export type OrigenFechaPedido = 'foto' | 'sistema';
+export type FormatoRecibo = '58mm' | '80mm' | 'carta';
+export type RedondeoCop = 0 | 50 | 100;
+export type TemaVisual = 'claro' | 'oscuro';
+export type TamanoTexto = 'normal' | 'grande';
+export type OrigenPagoCompra = 'Efectivo de caja' | 'Transferencia / Externo';
+export type EstadoEncargo = 'Pendiente' | 'Listo' | 'Entregado';
 
 export type RolOperador = 'Propietaria' | 'Cajero/Ayudante';
 
-export type MetodoPagoInterno = 'Efectivo' | 'Transferencia' | 'Fiado';
+export type MetodoPagoInterno = 'Efectivo' | 'Transferencia' | 'Fiado' | 'Mixto';
+
+export type BilleteraTransferencia = 'Nequi' | 'Daviplata' | 'Bancolombia' | 'Otro';
 
 export type CategoriaProducto =
   | 'Cuadernos y Libros'
@@ -24,6 +33,11 @@ export type CategoriaProducto =
   | 'Oficina y Archivo'
   | 'Miscelánea'
   | 'Impresión y Copias';
+
+export interface ComboComponente {
+  productId: string;
+  cantidad: number;
+}
 
 export interface ConfiguracionNegocio {
   nombreComercial: string;
@@ -43,6 +57,20 @@ export interface ConfiguracionNegocio {
   bloqueoModo?: BloqueoModo;
   protegerPedidos?: boolean;
   inactividadMinutos?: number;
+  ultimoRespaldoJsonEn?: string;
+  // v1.2 Bloque B + v2.0 opcionales (retrocompatibles)
+  formatoReciboDefecto?: FormatoRecibo;
+  topeDescuentoPct?: number; // Por defecto 5 (%)
+  topeDescuentoCop?: number; // Por defecto 1000 ($ COP)
+  redondeoCop?: RedondeoCop; // Por defecto 0 (desactivado)
+  habilitarCronometro?: boolean; // Desactivado por defecto
+  tarifaCronometroHora?: number; // Ej: 2000 COP/hora
+  tarifaCronometroMinimo?: number; // Ej: 500 COP mínimo
+  diasStockDormido?: 60 | 90; // Por defecto 60
+  tema?: TemaVisual; // 'claro' por defecto
+  tamanoTexto?: TamanoTexto; // 'normal' por defecto
+  ultimoRespaldoAutoEn?: string;
+  ultimoRespaldoAutoRuta?: string;
 }
 
 export interface UsuarioInterno {
@@ -98,6 +126,13 @@ export interface ProductoInterno {
   imagenId?: string;
   activo: boolean;
   updatedAt: string;
+  // Opcionales v2.0
+  cantidadMinMayorista?: number;
+  precioMayorista?: number;
+  esCombo?: boolean;
+  componentesCombo?: ComboComponente[];
+  favorito?: boolean;
+  fechaVencimiento?: string; // YYYY-MM-DD
 }
 
 export interface CarritoItem {
@@ -110,6 +145,13 @@ export interface CarritoItem {
   stockDisponible: number;
   esServicio?: boolean;
   precioVariable?: boolean;
+  esItemLibre?: boolean;
+  precioBaseUnitario?: number;
+  esMayoristaAplicado?: boolean;
+  precioManual?: boolean;
+  esCombo?: boolean;
+  componentesCombo?: ComboComponente[];
+  costoUnitarioSnapshot?: number;
 }
 
 export interface VentaDetalle {
@@ -118,6 +160,27 @@ export interface VentaDetalle {
   cantidad: number;
   valorUnitario: number;
   subtotal: number; // cantidad * valorUnitario (sin IVA)
+  esItemLibre?: boolean;
+  cantidadDevuelta?: number;
+  costoUnitarioSnapshot?: number;
+  esCombo?: boolean;
+  componentesCombo?: ComboComponente[];
+}
+
+export interface DevolucionParcial {
+  id: string;
+  fecha: string; // ISO
+  motivo: string;
+  atendidoPor: string;
+  items: Array<{
+    productId: string;
+    descripcion: string;
+    cantidad: number;
+    valorUnitario: number;
+    subtotal: number;
+  }>;
+  totalDevuelto: number;
+  medioReembolso: 'Efectivo' | 'Descuento fiado';
 }
 
 export interface VentaInterna {
@@ -128,13 +191,28 @@ export interface VentaInterna {
   clienteNombre: string;
   clienteDocumento?: string;
   metodoPago: MetodoPagoInterno;
+  billeteraTransferencia?: BilleteraTransferencia;
+  referenciaTransferencia?: string;
+  transferenciaVerificada?: boolean;
+  montoEfectivo?: number; // Para metodoPago === 'Mixto'
+  montoTransferencia?: number; // Para metodoPago === 'Mixto'
   items: VentaDetalle[];
+  subtotalBruto?: number;
+  descuentoTipo?: 'cop' | 'pct';
+  descuentoValor?: number;
+  descuentoCop?: number;
+  descuentoMotivo?: string;
+  redondeoCop?: number;
   totalPagar: number; // Sin IVA discriminado
   montoRecibido: number;
   vueltas: number;
   atendidoPor: string;
   observaciones?: string;
   estado: 'Registrada' | 'Anulada';
+  motivoAnulacion?: string;
+  anuladaEn?: string;
+  devoluciones?: DevolucionParcial[];
+  encargoId?: string;
 }
 
 export interface CompraProveedor {
@@ -152,6 +230,7 @@ export interface CompraProveedor {
   costoTotalConIva: number; // Siempre con IVA incluido
   costoUnitarioReal: number; // costoTotalConIva / unidadesIngresadas
   observaciones?: string;
+  origenPago?: OrigenPagoCompra;
 }
 
 export interface AbonoFiado {
@@ -162,6 +241,10 @@ export interface AbonoFiado {
   monto: number;
   metodoPago: 'Efectivo' | 'Transferencia';
   nota: string;
+  origenTipo?: 'fiado' | 'encargo';
+  encargoId?: string;
+  saldoAnterior?: number;
+  saldoNuevo?: number;
 }
 
 export interface GastoMenor {
@@ -173,6 +256,34 @@ export interface GastoMenor {
   referencia?: string;
 }
 
+export interface RetiroEfectivo {
+  id: string;
+  fecha: string;
+  concepto: string;
+  destino: string; // Ej: Consignación banco, Entrega propietaria, Caja fuerte
+  monto: number;
+  registradoPor: string;
+}
+
+export interface IngresoBase {
+  id: string;
+  fecha: string;
+  concepto: string;
+  monto: number;
+  registradoPor: string;
+}
+
+export interface RelevoTurno {
+  id: string;
+  fecha: string; // ISO
+  turnoSaliente: string;
+  turnoEntrante: string;
+  efectivoContado: number;
+  efectivoEsperado: number;
+  diferencia: number;
+  observaciones: string;
+}
+
 export interface CierreCaja {
   id: string;
   fecha: string; // YYYY-MM-DD
@@ -181,13 +292,123 @@ export interface CierreCaja {
   totalTransferencia: number;
   totalFiado: number;
   totalAbonosEfectivo: number;
+  totalIngresosBase?: number;
   totalGastosMenores: number;
+  totalRetiros?: number;
+  totalDevolucionesEfectivo?: number;
+  totalComprasEfectivoCaja?: number;
   efectivoEsperado: number;
   efectivoContado: number;
   diferencia: number;
   observaciones: string;
   cerradoPor: string;
   cerradoEn: string;
+}
+
+export interface CotizacionItem {
+  productId: string;
+  sku: string;
+  nombre: string;
+  unidadVenta: string;
+  cantidad: number;
+  valorUnitario: number;
+  esServicio?: boolean;
+  esCombo?: boolean;
+  componentesCombo?: ComboComponente[];
+}
+
+export interface Cotizacion {
+  id: string;
+  numero: number;
+  fecha: string;
+  clienteId?: string;
+  clienteNombre: string;
+  clienteTelefono?: string;
+  items: CotizacionItem[];
+  total: number;
+  notas?: string;
+  creadoPor: string;
+}
+
+export interface EncargoCliente {
+  id: string;
+  numero: number;
+  fecha: string;
+  clienteId?: string;
+  clienteNombre: string;
+  clienteTelefono?: string;
+  items: CotizacionItem[];
+  total: number;
+  abonoInicial: number;
+  abonosExtra?: Array<{
+    id: string;
+    fecha: string;
+    monto: number;
+    metodoPago: 'Efectivo' | 'Transferencia';
+    abonoId?: string;
+  }>;
+  saldoPendiente: number;
+  estado: EstadoEncargo;
+  notas?: string;
+  creadoPor: string;
+  entregadoEn?: string;
+  ventaTicketId?: string;
+}
+
+export interface MermaInventario {
+  id: string;
+  fecha: string;
+  productoId: string;
+  productoNombre: string;
+  cantidad: number;
+  motivo: 'Daño' | 'Vencimiento' | 'Consumo interno' | 'Pérdida' | 'Ajuste conteo';
+  nota?: string;
+  costoEstimado: number;
+  registradoPor: string;
+}
+
+export type AuditCategoria =
+  | 'Venta'
+  | 'Pago'
+  | 'Devolución'
+  | 'Caja'
+  | 'Inventario'
+  | 'Fiado'
+  | 'Respaldo'
+  | 'Seguridad'
+  | 'Sistema';
+
+export interface AuditEvent {
+  id: string;
+  fecha: string; // ISO
+  categoria: AuditCategoria;
+  accion: string;
+  detalle: string;
+  usuario: string;
+}
+
+export interface CarritoPausado {
+  id: string;
+  etiqueta: string;
+  fecha: string;
+  clienteId?: string;
+  observaciones?: string;
+  items: CarritoItem[];
+}
+
+export interface NotaMostrador {
+  id: string;
+  texto: string;
+  hecho: boolean;
+  creadoEn: string;
+}
+
+export interface SesionCronometro {
+  id: string;
+  puesto: string;
+  inicioMs: number;
+  pausadoMs?: number;
+  activo: boolean;
 }
 
 export interface PedidoLlegada {
@@ -211,4 +432,19 @@ export interface PosToast {
   id: string;
   type: 'success' | 'error' | 'warning' | 'info';
   message: string;
+}
+
+export interface CandyfeElectronApi {
+  saveAutoBackup: (payload: {
+    filename: string;
+    content: string;
+  }) => Promise<{ ok: boolean; path?: string; error?: string }>;
+  openBackupFolder: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  isElectron?: boolean;
+}
+
+declare global {
+  interface Window {
+    candyfeElectron?: CandyfeElectronApi;
+  }
 }

@@ -1,11 +1,66 @@
 'use strict';
 
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
 
 const DEV_URL = process.env.ELECTRON_START_URL || 'http://localhost:3000';
+const AUTO_BACKUP_DIR_NAME = 'CandyFe POS Respaldos';
+const AUTO_BACKUP_PATTERN = /^respaldo-\d{4}-\d{2}-\d{2}\.json$/;
+const MAX_AUTO_BACKUPS = 30;
+
+function getAutoBackupDir() {
+  const dir = path.join(app.getPath('documents'), AUTO_BACKUP_DIR_NAME);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+ipcMain.handle('candyfe:save-auto-backup', async (_event, payload) => {
+  try {
+    const filename =
+      payload && typeof payload.filename === 'string' && AUTO_BACKUP_PATTERN.test(payload.filename)
+        ? payload.filename
+        : `respaldo-${new Date().toISOString().slice(0, 10)}.json`;
+    const content = payload && typeof payload.content === 'string' ? payload.content : '';
+    if (!content) return { ok: false, error: 'Contenido vacío.' };
+
+    const dir = getAutoBackupDir();
+    const fullPath = path.join(dir, filename);
+    fs.writeFileSync(fullPath, content, 'utf8');
+
+    // Conservar solo los últimos 30 archivos que coincidan con el patrón propio
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => AUTO_BACKUP_PATTERN.test(f))
+      .sort()
+      .reverse();
+    for (const old of files.slice(MAX_AUTO_BACKUPS)) {
+      try {
+        fs.unlinkSync(path.join(dir, old));
+      } catch {
+        // Ignorar si un archivo está en uso
+      }
+    }
+
+    return { ok: true, path: fullPath };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : 'No se pudo guardar el respaldo.' };
+  }
+});
+
+ipcMain.handle('candyfe:open-backup-folder', async () => {
+  try {
+    const dir = getAutoBackupDir();
+    const errMsg = await shell.openPath(dir);
+    if (errMsg) return { ok: false, error: errMsg };
+    return { ok: true, path: dir };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : 'No se pudo abrir la carpeta.' };
+  }
+});
 
 // Evita abrir dos ventanas de caja al mismo tiempo compitiendo por los datos locales
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -55,6 +110,7 @@ async function createMainWindow() {
     show: false,
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

@@ -2,21 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAccountingCsv,
-  buildJsonBackup,
+  buildFullBackupJson,
+  buildMonthlyCsv,
+  calculateArqueoTotal,
   calculateCashChange,
   calculateCashCloseSummary,
+  calculateCopyJobTotal,
+  calculateDiscountAndRounding,
+  calculateLocalStorageUsage,
+  calculateMonthlySummary,
   calculatePurchaseConversion,
   calculateSaleTotals,
+  calculateTimerCharge,
   calculateUnitMargin,
   calculateWeightedAverageCost,
+  expandStockDeltaItems,
   filterPedidos,
   filterVentasAuditoria,
   formatTicketNumber,
   generateUniqueSku,
+  getComboAvailableStock,
+  getDaysSinceBackup,
+  getDormantProducts,
+  getExpirationStatus,
+  isFreeSaleItem,
   isSkuTaken,
   isStockLow,
   isValidPin4,
+  parseAndDiffInventoryCsv,
+  parseCopyPageRanges,
   parseEditableUnitPrice,
+  resolveVolumeUnitPrice,
+  restoreFiadoSaldoAfterAbonoDelete,
+  validateFullBackupJson,
 } from './posLogic';
 import {
   detectDateInText,
@@ -233,13 +251,112 @@ test('filterVentasAuditoria filters by operator, payment method, and date range'
   assert.equal(filterVentasAuditoria(sample, { busqueda: 'san josé' }).length, 1);
 });
 
-test('buildJsonBackup creates valid JSON summary without IVA sales breakdown', () => {
-  const raw = buildJsonBackup({
-    negocio: {
+test('calculateCashCloseSummary breaks down transfers by wallet/bank including legacy unspecified', () => {
+  const today = new Date();
+  const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const iso = today.toISOString();
+
+  const summary = calculateCashCloseSummary({
+    fechaKey: key,
+    baseInicial: 0,
+    efectivoContado: 0,
+    ventas: [
+      {
+        id: 't1',
+        numeroTicket: 1,
+        fecha: iso,
+        clienteNombre: 'A',
+        metodoPago: 'Transferencia',
+        billeteraTransferencia: 'Nequi',
+        referenciaTransferencia: 'Ana 310',
+        items: [],
+        totalPagar: 12000,
+        montoRecibido: 12000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria Pérez García',
+        estado: 'Registrada',
+      },
+      {
+        id: 't2',
+        numeroTicket: 2,
+        fecha: iso,
+        clienteNombre: 'B',
+        metodoPago: 'Transferencia',
+        billeteraTransferencia: 'Bancolombia',
+        items: [],
+        totalPagar: 8000,
+        montoRecibido: 8000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria Pérez García',
+        estado: 'Registrada',
+      },
+      {
+        id: 't3',
+        numeroTicket: 3,
+        fecha: iso,
+        clienteNombre: 'C',
+        metodoPago: 'Transferencia',
+        items: [],
+        totalPagar: 5000,
+        montoRecibido: 5000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria Pérez García',
+        estado: 'Registrada',
+      },
+    ],
+    gastos: [],
+    abonos: [],
+  });
+
+  assert.equal(summary.totalTransferencia, 25000);
+  assert.equal(summary.desgloseTransferencias.Nequi, 12000);
+  assert.equal(summary.desgloseTransferencias.Bancolombia, 8000);
+  assert.equal(summary.desgloseTransferencias['Sin especificar'], 5000);
+  assert.equal(summary.desgloseTransferencias.Daviplata, 0);
+});
+
+test('buildFullBackupJson & validateFullBackupJson accept valid backups and reject legacy partial backups', () => {
+  const raw = buildFullBackupJson({
+    appVersion: '1.2.0',
+    generadoEn: '2026-12-20T12:00:00.000Z',
+    config: {
       nombreComercial: 'MISELANEA Y PAPELERIA CANDYFE',
+      propietaria: 'Candelaria Pérez García',
       nit: '30088664-8',
-      propietarios: 'Candelaria Pérez García',
+      direccion: 'TV 68 D SUR 44 05, Bogotá D.C.',
+      ciudad: 'Bogotá D.C.',
+      actividadEconomica: '4761',
+      responsabilidadCodigo: '49',
+      responsabilidadTexto: 'Código 49 - No responsable de IVA',
+      telefono: '310 555 0149',
+      consecutivoTicket: 126,
+      baseInicialDefecto: 120000,
+      leyendaPieTicket: 'Pie',
+      alertaDocumentoSoporte: 'Alerta',
     },
+    productos: [],
+    proveedores: [],
+    clientes: [],
+    ventas: [],
+    compras: [],
+    gastos: [],
+    abonos: [],
+    cierres: [],
+    pedidos: [],
+    operadores: [],
+    carrito: [],
+  });
+
+  const okRes = validateFullBackupJson(raw);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.backup.incluyeFotos, false);
+    assert.equal(okRes.backup.regimen, 'Código 49 - No responsable de IVA');
+  }
+
+  // Legacy partial backup MUST be rejected cleanly
+  const legacyRaw = JSON.stringify({
+    generadoEn: '2026-12-10T10:00:00.000Z',
     ventas: [],
     gastos: [],
     compras: [],
@@ -248,9 +365,29 @@ test('buildJsonBackup creates valid JSON summary without IVA sales breakdown', (
     productosCount: 14,
     clientesCount: 3,
   });
-  const parsed = JSON.parse(raw);
-  assert.equal(parsed.regimen, 'Código 49 - No responsable de IVA');
-  assert.equal(parsed.productosCount, 14);
+  const badRes = validateFullBackupJson(legacyRaw);
+  assert.equal(badRes.ok, false);
+  if (badRes.ok === false) {
+    assert.match(badRes.error, /parcial/i);
+  }
+
+  const invalidJson = validateFullBackupJson('{corrupto');
+  assert.equal(invalidJson.ok, false);
+});
+
+test('getDaysSinceBackup, restoreFiadoSaldoAfterAbonoDelete and isFreeSaleItem behave safely', () => {
+  const now = new Date('2026-12-21T12:00:00.000Z').getTime();
+  assert.equal(getDaysSinceBackup(undefined, now), null);
+  assert.equal(getDaysSinceBackup('2026-12-10T12:00:00.000Z', now), 11);
+  assert.equal(getDaysSinceBackup('2026-12-20T12:00:00.000Z', now), 1);
+
+  assert.equal(restoreFiadoSaldoAfterAbonoDelete(18500, 10000), 28500);
+  assert.equal(restoreFiadoSaldoAfterAbonoDelete(Number.NaN, 10000), 10000);
+  assert.equal(restoreFiadoSaldoAfterAbonoDelete(-500, 10000), 10000);
+
+  assert.equal(isFreeSaleItem({ productId: 'libre-123' }), true);
+  assert.equal(isFreeSaleItem({ productId: 'custom-1', esItemLibre: true }), true);
+  assert.equal(isFreeSaleItem({ productId: 'prod-marcador' }), false);
 });
 
 test('SKU uniqueness, auto-generation, services stock exclusion, and editable prices', () => {
@@ -368,5 +505,344 @@ test('filterPedidos filters by status, date, and search query', () => {
   assert.equal(filterPedidos(list, { estado: 'Recibido' }).length, 1);
   assert.equal(filterPedidos(list, { fecha: '2026-12-21' }).length, 1);
   assert.equal(filterPedidos(list, { busqueda: 'resmas' }).length, 1);
+});
+
+test('calculateCashCloseSummary applies unified v2.0 formula with Mixto, retiros, ingresosBase, devoluciones, and comprasEfectivoCaja', () => {
+  const fechaKey = '2026-12-21';
+  const iso = '2026-12-21T15:00:00.000Z';
+
+  const summary = calculateCashCloseSummary({
+    fechaKey,
+    baseInicial: 100000,
+    efectivoContado: 138000,
+    ventas: [
+      {
+        id: 'v-ef',
+        numeroTicket: 10,
+        fecha: iso,
+        clienteNombre: 'Mostrador',
+        metodoPago: 'Efectivo',
+        items: [],
+        totalPagar: 20000,
+        montoRecibido: 20000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria',
+        estado: 'Registrada',
+      },
+      {
+        id: 'v-mix',
+        numeroTicket: 11,
+        fecha: iso,
+        clienteNombre: 'Ana',
+        metodoPago: 'Mixto',
+        montoEfectivo: 15000,
+        montoTransferencia: 10000,
+        billeteraTransferencia: 'Nequi',
+        items: [],
+        totalPagar: 25000,
+        montoRecibido: 15000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria',
+        estado: 'Registrada',
+        devoluciones: [
+          {
+            id: 'd1',
+            fecha: iso,
+            items: [{ productId: 'p1', descripcion: 'Cuaderno', cantidad: 1, valorUnitario: 5000, subtotal: 5000 }],
+            totalDevuelto: 5000,
+            medioReembolso: 'Efectivo',
+            motivo: 'Defecto',
+            atendidoPor: 'Candelaria',
+          },
+        ],
+      },
+      {
+        id: 'v-an',
+        numeroTicket: 12,
+        fecha: iso,
+        clienteNombre: 'Anulado',
+        metodoPago: 'Efectivo',
+        items: [],
+        totalPagar: 99000,
+        montoRecibido: 99000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria',
+        estado: 'Anulada',
+      },
+    ],
+    gastos: [{ id: 'g1', fecha: iso, concepto: 'Bolsas', categoria: 'Insumos', monto: 4000 }],
+    abonos: [
+      {
+        id: 'a1',
+        clienteId: 'c1',
+        clienteNombre: 'Ana',
+        fecha: iso,
+        monto: 10000,
+        metodoPago: 'Efectivo',
+        nota: 'Abono encargo',
+        origenTipo: 'encargo',
+      },
+    ],
+    ingresosBase: [{ id: 'i1', fecha: iso, concepto: 'Cambio', monto: 30000, registradoPor: 'Candelaria' }],
+    retiros: [{ id: 'r1', fecha: iso, concepto: 'Consignación', destino: 'Banco', monto: 20000, registradoPor: 'Candelaria' }],
+    compras: [
+      {
+        id: 'cmp1',
+        fecha: iso,
+        proveedorId: 'prov1',
+        proveedorNombre: 'Central',
+        productoId: 'p1',
+        productoNombre: 'Resma',
+        cantidadEmpaques: 1,
+        unidadCompra: 'Caja',
+        factorConversion: 10,
+        unidadesIngresadas: 10,
+        costoTotalConIva: 8000,
+        costoUnitarioReal: 800,
+        referencia: 'R-1',
+        origenPago: 'Efectivo de caja',
+      },
+    ],
+  });
+
+  // 100000 + (20000 + 15000) + 10000 + 30000 - 4000 - 20000 - 5000 - 8000 = 138000
+  assert.equal(summary.totalEfectivo, 35000);
+  assert.equal(summary.totalEfectivoMixto, 15000);
+  assert.equal(summary.totalTransferencia, 10000);
+  assert.equal(summary.totalTransferenciaMixto, 10000);
+  assert.equal(summary.desgloseTransferencias.Nequi, 10000);
+  assert.equal(summary.efectivoEsperado, 138000);
+  assert.equal(summary.diferencia, 0);
+  assert.equal(summary.totalDevolucionesEfectivo, 5000);
+  assert.equal(summary.totalComprasEfectivoCaja, 8000);
+});
+
+test('calculateMonthlySummary and buildMonthlyCsv aggregate month data accurately', () => {
+  const productos: ProductoInterno[] = [
+    {
+      id: 'p1',
+      codigoBarras: '',
+      sku: 'ART-1',
+      nombre: 'Cuaderno',
+      categoria: 'Cuadernos y Libros',
+      proveedorId: 'pr1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 3000,
+      precioVentaFinal: 5000,
+      stockActual: 10,
+      stockMinimo: 2,
+      activo: true,
+      updatedAt: '',
+    },
+  ];
+  const resumen = calculateMonthlySummary({
+    mesKey: '2026-12',
+    ventas: [
+      {
+        id: 'v1',
+        numeroTicket: 1,
+        fecha: '2026-12-05T14:00:00.000Z',
+        clienteNombre: 'Cliente',
+        metodoPago: 'Efectivo',
+        items: [{ productId: 'p1', descripcion: 'Cuaderno', cantidad: 2, valorUnitario: 5000, subtotal: 10000, costoUnitarioSnapshot: 3000 }],
+        totalPagar: 10000,
+        montoRecibido: 10000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria',
+        estado: 'Registrada',
+      },
+      {
+        id: 'v-old',
+        numeroTicket: 2,
+        fecha: '2026-11-20T14:00:00.000Z',
+        clienteNombre: 'Otro mes',
+        metodoPago: 'Efectivo',
+        items: [],
+        totalPagar: 50000,
+        montoRecibido: 50000,
+        vueltas: 0,
+        atendidoPor: 'Candelaria',
+        estado: 'Registrada',
+      },
+    ],
+    gastos: [{ id: 'g1', fecha: '2026-12-05T16:00:00.000Z', concepto: 'Tinto', categoria: 'Varios', monto: 1500 }],
+    abonos: [],
+    productos,
+  });
+
+  assert.equal(resumen.cantidadTickets, 1);
+  assert.equal(resumen.totalVentasBrutas, 10000);
+  // 10000 - 6000 - 1500 = 2500
+  assert.equal(resumen.utilidadEstimada, 2500);
+  const csv = buildMonthlyCsv({ nombreNegocio: 'MISELANEA Y PAPELERIA CANDYFE', nit: '30088664-8', resumen });
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  assert.match(csv, /2026-12/);
+  assert.match(csv, /10000/);
+});
+
+test('resolveVolumeUnitPrice, getComboAvailableStock, expandStockDeltaItems, and calculateDiscountAndRounding', () => {
+  const res1 = resolveVolumeUnitPrice({ precioVentaFinal: 1000, cantidadMinMayorista: 12, precioMayorista: 850 }, 5);
+  assert.deepEqual(res1, { unitPrice: 1000, isWholesale: false });
+  const res2 = resolveVolumeUnitPrice({ precioVentaFinal: 1000, cantidadMinMayorista: 12, precioMayorista: 850 }, 12);
+  assert.deepEqual(res2, { unitPrice: 850, isWholesale: true });
+
+  const catalog: ProductoInterno[] = [
+    {
+      id: 'p-a', codigoBarras: '', sku: 'A', nombre: 'Lápiz', categoria: 'Escritura y Marcadores', proveedorId: 'pr1',
+      unidadCompra: 'Unidad', unidadVenta: 'Unidad', factorConversion: 1, costoUnitarioConIva: 300,
+      precioVentaFinal: 700, stockActual: 10, stockMinimo: 2, activo: true, updatedAt: '',
+    },
+    {
+      id: 'p-b', codigoBarras: '', sku: 'B', nombre: 'Borrador', categoria: 'Escritura y Marcadores', proveedorId: 'pr1',
+      unidadCompra: 'Unidad', unidadVenta: 'Unidad', factorConversion: 1, costoUnitarioConIva: 200,
+      precioVentaFinal: 500, stockActual: 5, stockMinimo: 2, activo: true, updatedAt: '',
+    },
+    {
+      id: 'kit', codigoBarras: '', sku: 'KIT-1', nombre: 'Kit Escolar', categoria: 'Miscelánea', proveedorId: 'pr1',
+      unidadCompra: 'Kit', unidadVenta: 'Kit', factorConversion: 1, costoUnitarioConIva: 800,
+      precioVentaFinal: 1800, stockActual: 0, stockMinimo: 0, esCombo: true,
+      componentesCombo: [{ productId: 'p-a', cantidad: 2 }, { productId: 'p-b', cantidad: 1 }],
+      activo: true, updatedAt: '',
+    },
+  ];
+
+  assert.equal(getComboAvailableStock(catalog[2], catalog), 5);
+  assert.deepEqual(expandStockDeltaItems({ productId: 'kit', cantidad: 2 }, catalog), [
+    { productId: 'p-a', cantidad: 4 },
+    { productId: 'p-b', cantidad: 2 },
+  ]);
+
+  const disc = calculateDiscountAndRounding({
+    subtotal: 1030,
+    descuentoTipo: 'pct',
+    descuentoValor: 10,
+    redondeoCop: 100,
+    topeDescuentoPct: 5,
+    topeDescuentoCop: 50,
+  });
+  assert.equal(disc.descuentoCop, 103);
+  assert.equal(disc.trasDescuento, 927);
+  assert.equal(disc.totalPagar, 900);
+  assert.equal(disc.redondeoCop, -27);
+  assert.equal(disc.excedeTope, true);
+});
+
+test('parseCopyPageRanges, calculateCopyJobTotal, calculateTimerCharge, and calculateArqueoTotal', () => {
+  const ranges = parseCopyPageRanges('1-5, 10, 12-13');
+  assert.equal(ranges.totalPaginas, 8);
+  assert.equal(ranges.error, undefined);
+  assert.ok(parseCopyPageRanges('5-2').error);
+
+  const job = calculateCopyJobTotal({ paginas: 5, juegos: 2, dobleCara: true, precioPorCara: 200 });
+  assert.deepEqual(job, { hojasFisicas: 6, totalCaras: 10, totalCop: 2000 });
+
+  const timer = calculateTimerCharge({ elapsedMs: 12 * 60000, tarifaHora: 2000, tarifaMinima: 500, redondeoCop: 100 });
+  assert.deepEqual(timer, { minutos: 12, cobroCop: 500 });
+
+  assert.equal(calculateArqueoTotal({ '50000': 2, '10000': 3, '500': 4 }), 132000);
+});
+
+test('parseAndDiffInventoryCsv, getDormantProducts, and getExpirationStatus', () => {
+  const catalog: ProductoInterno[] = [
+    {
+      id: 'p1', codigoBarras: '7701', sku: 'SOB-MAN-C', nombre: 'Sobre Manila Carta', categoria: 'Oficina y Archivo',
+      proveedorId: 'pr1', unidadCompra: 'Unidad', unidadVenta: 'Unidad', factorConversion: 1,
+      costoUnitarioConIva: 250, precioVentaFinal: 500, stockActual: 10, stockMinimo: 3, activo: true, updatedAt: '',
+    },
+  ];
+  const csv = 'SKU;NOMBRE;CATEGORIA;COSTO_CON_IVA;PRECIO_VENTA;STOCK_ACTUAL;STOCK_MINIMO;CODIGO_BARRAS\nSOB-MAN-C;Sobre Manila Carta;Papelería;250;600;20;3;7701\nNUE-1;Nuevo Item;Varios;100;300;5;2;';
+  const diff = parseAndDiffInventoryCsv(csv, catalog);
+  assert.equal(diff.ok, true);
+  if (diff.ok) {
+    assert.equal(diff.rows.length, 2);
+    assert.equal(diff.rows[0].tipo, 'actualizar');
+    assert.equal(diff.rows[0].precioAnterior, 500);
+    assert.equal(diff.rows[1].tipo, 'nuevo');
+  }
+
+  const now = new Date('2026-12-21T12:00:00.000Z').getTime();
+  const dormant = getDormantProducts({
+    productos: catalog,
+    ventas: [{
+      id: 'v-old', numeroTicket: 1, fecha: '2026-09-01T12:00:00.000Z', clienteNombre: 'C',
+      metodoPago: 'Efectivo', items: [{ productId: 'p1', descripcion: 'Sobre', cantidad: 1, valorUnitario: 500, subtotal: 500 }],
+      totalPagar: 500, montoRecibido: 500, vueltas: 0, atendidoPor: 'Candelaria', estado: 'Registrada',
+    }],
+    dias: 60,
+    nowMs: now,
+  });
+  assert.equal(dormant.length, 1);
+
+  assert.equal(getExpirationStatus('2026-12-10', now).status, 'vencido');
+  assert.equal(getExpirationStatus('2026-12-30', now).status, 'critico15');
+  assert.equal(getExpirationStatus('2027-01-10', now).status, 'proximo30');
+  assert.equal(getExpirationStatus('2027-06-01', now).status, 'ok');
+});
+
+test('filterVentasAuditoria matches Mixto, product descriptions, and amounts ignoring currency formatting', () => {
+  const ventas: VentaInterna[] = [
+    {
+      id: 'v1', numeroTicket: 100, fecha: '2026-12-21T12:00:00.000Z', clienteNombre: 'Mostrador',
+      metodoPago: 'Mixto', montoEfectivo: 10000, montoTransferencia: 4700,
+      items: [{ productId: 'p1', descripcion: 'Marcador Sharpie Negro', cantidad: 1, valorUnitario: 14700, subtotal: 14700 }],
+      totalPagar: 14700, montoRecibido: 10000, vueltas: 0, atendidoPor: 'Candelaria', estado: 'Registrada',
+    },
+  ];
+  assert.equal(filterVentasAuditoria(ventas, { metodoPago: 'Mixto' }).length, 1);
+  assert.equal(filterVentasAuditoria(ventas, { busqueda: 'sharpie' }).length, 1);
+  assert.equal(filterVentasAuditoria(ventas, { busqueda: '$ 14.700' }).length, 1);
+  assert.equal(filterVentasAuditoria(ventas, { busqueda: '14700' }).length, 1);
+});
+
+test('calculateLocalStorageUsage measures fake storage and flags warning over 75%', () => {
+  const data = new Map<string, string>([['k', 'a'.repeat(500)]]);
+  const fakeStorage = {
+    get length() { return data.size; },
+    key: (i: number) => Array.from(data.keys())[i] ?? null,
+    getItem: (k: string) => data.get(k) ?? null,
+  };
+  const usage = calculateLocalStorageUsage(fakeStorage, 1000);
+  assert.equal(usage.usedBytes, 1002);
+  assert.equal(usage.percent, 100);
+  assert.equal(usage.warning, true);
+});
+
+test('validateFullBackupJson stays backwards-compatible with v1.2 Bloque A backups missing optional v2 arrays', () => {
+  const v12Backup = JSON.stringify({
+    formato: 'candyfe-pos-backup',
+    versionRespaldo: 1,
+    appVersion: '1.2.0',
+    generadoEn: '2026-12-20T12:00:00.000Z',
+    regimen: 'Código 49 - No responsable de IVA',
+    incluyeFotos: false,
+    config: {
+      nombreComercial: 'MISELANEA Y PAPELERIA CANDYFE',
+      propietaria: 'Candelaria Pérez García',
+      nit: '30088664-8',
+      direccion: 'TV 68 D SUR 44 05, Bogotá D.C.',
+      ciudad: 'Bogotá D.C.',
+      actividadEconomica: '4761',
+      responsabilidadCodigo: '49',
+      responsabilidadTexto: 'Código 49 - No responsable de IVA',
+      telefono: '310 555 0149',
+      consecutivoTicket: 126,
+      baseInicialDefecto: 120000,
+      leyendaPieTicket: 'Pie',
+      alertaDocumentoSoporte: 'Alerta',
+    },
+    productos: [], proveedores: [], clientes: [], ventas: [], compras: [],
+    gastos: [], abonos: [], cierres: [], pedidos: [], operadores: [], carrito: [],
+  });
+  const res = validateFullBackupJson(v12Backup);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.deepEqual(res.backup.retiros, []);
+    assert.deepEqual(res.backup.cotizaciones, []);
+    assert.deepEqual(res.backup.encargos, []);
+    assert.deepEqual(res.backup.mermas, []);
+    assert.deepEqual(res.backup.auditoria, []);
+  }
 });
 

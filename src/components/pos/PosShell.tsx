@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bell,
   Calculator,
+  ClipboardList,
   Lock,
   LogOut,
   Menu,
@@ -51,6 +52,7 @@ export const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ size?: number; className?: string }>;
 }> = [
   { id: 'caja', label: 'Caja y Ventas', icon: ShoppingCart },
+  { id: 'cotizaciones', label: 'Cotizaciones / Encargos', icon: ClipboardList },
   { id: 'pedidos', label: 'Pedidos', icon: Truck },
   { id: 'comprobantes', label: 'Historial / Auditoría', icon: ReceiptText },
   { id: 'inventario', label: 'Inventario', icon: Package },

@@ -148,6 +148,7 @@ export const savePedidoFoto = (id: string, dataUrl: string) =>
   putMedia(STORE_PEDIDOS, id, dataUrl);
 export const getPedidoFoto = (id: string) => getMedia(STORE_PEDIDOS, id);
 export const deletePedidoFoto = (id: string) => deleteMedia(STORE_PEDIDOS, id);
+export const getAllPedidoFotos = () => getAllMediaMap(STORE_PEDIDOS);
 export const clearPedidoFotos = () => clearMediaStore(STORE_PEDIDOS);
 
 export const saveOperadorAvatar = (id: string, dataUrl: string) =>
@@ -163,3 +164,29 @@ export const getProductoFoto = (id: string) => getMedia(STORE_PRODUCTOS, id);
 export const deleteProductoFoto = (id: string) => deleteMedia(STORE_PRODUCTOS, id);
 export const getAllProductoFotos = () => getAllMediaMap(STORE_PRODUCTOS);
 export const clearProductoFotos = () => clearMediaStore(STORE_PRODUCTOS);
+
+export async function restoreMediaMap(
+  storeName: MediaStoreName,
+  map: Record<string, string>
+): Promise<number> {
+  const entries = Object.entries(map).filter(
+    ([key, val]) => typeof key === 'string' && key.length > 0 && typeof val === 'string' && val.startsWith('data:image/')
+  );
+  if (entries.length === 0) return 0;
+  const db = await openMediaDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    for (const [key, val] of entries) {
+      store.put(val, key);
+    }
+    tx.oncomplete = () => {
+      db.close();
+      resolve(entries.length);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('No se pudieron restaurar las imágenes.'));
+    };
+  });
+}
