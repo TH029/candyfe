@@ -66,6 +66,40 @@
   page-break-inside: avoid;
 }
 
+.print-ticket-container {
+  --ticket-base-size: 11px;
+  --ticket-font-size: calc(var(--ticket-base-size) * var(--ticket-scale, 1));
+  font-size: var(--ticket-font-size);
+  line-height: 1.28;
+}
+
+.print-ticket-container.print-format-58mm {
+  --ticket-base-size: 9.5px;
+  padding: 12px 10px;
+}
+
+.print-ticket-container.print-format-58mm table {
+  font-size: 0.84em;
+}
+
+.print-ticket-container.print-format-58mm th,
+.print-ticket-container.print-format-58mm td {
+  padding-left: 1.5px;
+  padding-right: 1.5px;
+}
+
+.print-ticket-container.print-format-58mm th {
+  font-size: 0.88em;
+}
+
+.print-ticket-container.print-format-80mm {
+  --ticket-base-size: 11.5px;
+}
+
+.print-ticket-container.print-format-carta {
+  --ticket-base-size: 13px;
+}
+
 @media print {
   html,
   body {
@@ -130,52 +164,76 @@
   }
 
   .print-ticket-container.print-format-80mm {
+    --ticket-base-size: 10.5px;
+    --ticket-font-size: calc(var(--ticket-base-size) * var(--ticket-scale, 1));
     width: 72mm !important;
     max-width: 72mm !important;
+    box-sizing: border-box !important;
     padding: 1.5mm 1mm !important;
-    font-size: 10.5px !important;
-    line-height: 1.25 !important;
+    font-size: var(--ticket-font-size) !important;
+    line-height: 1.28 !important;
   }
 
   .print-ticket-container.print-format-58mm {
-    width: 50mm !important;
-    max-width: 50mm !important;
-    padding: 1mm 0.5mm !important;
-    font-size: 8.5px !important;
-    line-height: 1.2 !important;
+    --ticket-base-size: 8.5px;
+    --ticket-font-size: calc(var(--ticket-base-size) * var(--ticket-scale, 1));
+    width: 48mm !important;
+    max-width: 48mm !important;
+    box-sizing: border-box !important;
+    padding: 0 1.5mm !important;
+    margin: 0 !important;
+    font-size: var(--ticket-font-size) !important;
+    line-height: 1.28 !important;
+    overflow-wrap: break-word !important;
     word-break: normal !important;
+  }
+
+  .print-ticket-container.print-format-58mm > *,
+  .print-ticket-container.print-format-58mm .print-stamp-box,
+  .print-ticket-container.print-format-58mm .print-ticket-footer {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
   }
 
   .print-ticket-container.print-format-58mm table {
     table-layout: auto !important;
     width: 100% !important;
-    font-size: 7.5px !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    font-size: 0.72em !important;
   }
 
   .print-ticket-container.print-format-58mm th,
   .print-ticket-container.print-format-58mm td {
-    padding-left: 1.5px !important;
-    padding-right: 1.5px !important;
+    padding-left: 0.5px !important;
+    padding-right: 0.5px !important;
+    min-width: 0 !important;
     word-break: normal !important;
     overflow-wrap: break-word !important;
   }
 
   .print-ticket-container.print-format-58mm th {
     width: auto !important;
-    white-space: nowrap !important;
-    font-size: 7px !important;
+    font-size: 0.8em !important;
   }
 
-  .print-ticket-container.print-format-58mm .tabular-nums {
+  .print-ticket-container.print-format-58mm th:nth-child(3),
+  .print-ticket-container.print-format-58mm th:nth-child(4),
+  .print-ticket-container.print-format-58mm td:nth-child(3),
+  .print-ticket-container.print-format-58mm td:nth-child(4),
+  .print-ticket-container.print-format-58mm .flex > .tabular-nums:last-child {
     white-space: nowrap !important;
   }
 
   .print-ticket-container.print-format-carta {
+    --ticket-base-size: 12px;
+    --ticket-font-size: calc(var(--ticket-base-size) * var(--ticket-scale, 1));
     width: 100% !important;
     max-width: 190mm !important;
     padding: 6mm 8mm !important;
-    font-size: 12px !important;
-    line-height: 1.35 !important;
+    font-size: var(--ticket-font-size) !important;
+    line-height: 1.28 !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
@@ -191,7 +249,7 @@
     margin-top: 6px !important;
     padding-top: 5px !important;
     text-align: center !important;
-    line-height: 1.25 !important;
+    line-height: 1.28 !important;
     overflow-wrap: break-word !important;
     word-break: break-word !important;
     break-inside: avoid !important;
@@ -199,16 +257,16 @@
   }
 
   .print-ticket-container.print-format-80mm .print-ticket-footer {
-    font-size: 9.5px !important;
+    font-size: 0.9em !important;
   }
 
   .print-ticket-container.print-format-58mm .print-ticket-footer {
-    font-size: 8px !important;
-    line-height: 1.2 !important;
+    font-size: 0.9em !important;
+    line-height: 1.28 !important;
   }
 
   .print-ticket-container.print-format-carta .print-ticket-footer {
-    font-size: 10.5px !important;
+    font-size: 0.88em !important;
   }
 
   /* Tirilla corta de cierre de caja (reutiliza #candyfe-dynamic-page; POS-58 con 48mm útil) */

@@ -13,6 +13,29 @@ interface ComprobanteModalProps {
 }
 
 const DYNAMIC_PAGE_STYLE_ID = 'candyfe-dynamic-page';
+const TICKET_FONT_SCALE_KEY = 'candyfe_ticket_font_scale';
+const MIN_TICKET_FONT_SCALE = 75;
+const MAX_TICKET_FONT_SCALE = 125;
+const STEP_TICKET_FONT_SCALE = 5;
+const DEFAULT_TICKET_FONT_SCALE = 100;
+
+function clampTicketFontScale(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_TICKET_FONT_SCALE;
+  const snapped = Math.round(raw / STEP_TICKET_FONT_SCALE) * STEP_TICKET_FONT_SCALE;
+  return Math.min(MAX_TICKET_FONT_SCALE, Math.max(MIN_TICKET_FONT_SCALE, snapped));
+}
+
+function loadTicketFontScale(): number {
+  try {
+    const saved = window.localStorage.getItem(TICKET_FONT_SCALE_KEY);
+    if (saved !== null && saved.trim() !== '') {
+      return clampTicketFontScale(Number(saved));
+    }
+  } catch {
+    // Ignorar errores de acceso a localStorage
+  }
+  return DEFAULT_TICKET_FONT_SCALE;
+}
 
 function buildDynamicPageCss(formato: '80mm' | '58mm' | 'carta'): string {
   if (formato === '58mm') {
@@ -38,7 +61,16 @@ export function ComprobanteModal({
       ? config.formatoReciboDefecto
       : '58mm'
   );
+  const [fontScale, setFontScale] = useState<number>(loadTicketFontScale);
   const hasAutoPrintedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TICKET_FONT_SCALE_KEY, String(fontScale));
+    } catch {
+      // Ignorar errores de acceso a localStorage
+    }
+  }, [fontScale]);
 
   // Inyecta y reemplaza un único <style id="candyfe-dynamic-page"> para @page según formato
   useEffect(() => {
@@ -75,10 +107,14 @@ export function ComprobanteModal({
 
   const widthClass =
     formato === '58mm'
-      ? 'max-w-[235px] text-[10.5px] print-format-58mm'
+      ? 'max-w-[248px] print-format-58mm'
       : formato === '80mm'
-        ? 'max-w-[360px] text-xs print-format-80mm'
-        : 'max-w-[640px] text-sm print-format-carta';
+        ? 'max-w-[360px] print-format-80mm'
+        : 'max-w-[640px] print-format-carta';
+
+  const ticketScaleStyle = {
+    '--ticket-scale': String(fontScale / 100),
+  } as React.CSSProperties;
 
   const printTipText =
     formato === '58mm'
@@ -94,7 +130,7 @@ export function ComprobanteModal({
       aria-modal="true"
       aria-labelledby="comprobante-modal-title"
     >
-      <div className="print-modal-card bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="print-modal-card bg-white rounded-xl border border-slate-200 shadow-2xl w-[95vw] max-w-xl max-h-[90vh] flex flex-col overflow-hidden">
         {/* Toolbar (hidden on print) */}
         <div className="px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 no-print shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -134,6 +170,43 @@ export function ComprobanteModal({
                 </button>
               ))}
             </div>
+            <div
+              role="group"
+              aria-label="Tamaño de letra del comprobante"
+              className="inline-flex items-center rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setFontScale((prev) => clampTicketFontScale(prev - STEP_TICKET_FONT_SCALE))
+                }
+                disabled={fontScale <= MIN_TICKET_FONT_SCALE}
+                aria-label="Reducir tamaño de letra"
+                title="Reducir tamaño de letra (5%)"
+                className="px-1.5 py-1 rounded-md font-bold text-slate-700 hover:bg-white hover:text-[#1E5EFF] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                A-
+              </button>
+              <span
+                data-testid="ticket-font-scale-value"
+                aria-live="polite"
+                className="px-1.5 min-w-[40px] text-center font-semibold text-[#0A2540] tabular-nums select-none"
+              >
+                {fontScale}%
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setFontScale((prev) => clampTicketFontScale(prev + STEP_TICKET_FONT_SCALE))
+                }
+                disabled={fontScale >= MAX_TICKET_FONT_SCALE}
+                aria-label="Aumentar tamaño de letra"
+                title="Aumentar tamaño de letra (5%)"
+                className="px-1.5 py-1 rounded-md font-bold text-slate-700 hover:bg-white hover:text-[#1E5EFF] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                A+
+              </button>
+            </div>
             <button
               type="button"
               onClick={onClose}
@@ -149,35 +222,35 @@ export function ComprobanteModal({
         <div className="print-ticket-scroll flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 bg-slate-100 flex justify-center">
           <div
             data-testid="comprobante-imprimible"
-            className={`print-ticket-container w-full ${widthClass} bg-white border border-slate-300 shadow-sm p-4 text-[#111827] font-mono leading-snug h-fit`}
+            style={ticketScaleStyle}
+            className={`print-ticket-container w-full ${widthClass} bg-white border border-slate-300 shadow-sm p-4 text-[#111827] font-mono leading-[1.28] h-fit`}
           >
             {/* Fixed Business Header */}
             <div className="text-center border-b border-dashed border-slate-400 pb-3 space-y-0.5">
-              <p className="font-bold text-sm tracking-tight uppercase">
+              <p className="font-bold text-[1.18em] tracking-tight uppercase">
                 {config.nombreComercial}
               </p>
-              <p className="font-medium">
-                {config.propietaria} — NIT: {config.nit}
-              </p>
+              <p className="font-medium">{config.propietaria}</p>
+              <p className="font-medium tabular-nums">NIT: {config.nit}</p>
               <p>{config.direccion}</p>
               <p className="font-bold pt-0.5">No responsable de IVA</p>
             </div>
 
             {/* Receipt Title & Consecutive Number */}
             <div className="text-center py-2.5 border-b border-dashed border-slate-400">
-              <p className="font-extrabold text-sm tracking-wide">
+              <p className="font-extrabold text-[1.12em] tracking-wide">
                 COMPROBANTE DE VENTA
               </p>
-              <p className="font-bold tabular-nums mt-0.5">
+              <p className="font-bold tabular-nums mt-0.5 whitespace-nowrap">
                 {formatTicketNumber(venta.numeroTicket)}
               </p>
-              <p className="text-[11px] text-slate-600 mt-0.5">
+              <p className="text-[0.95em] text-slate-600 mt-0.5">
                 Fecha: {formatDateTimeCO(venta.fecha)}
               </p>
             </div>
 
             {/* Customer & Payment Metadata */}
-            <div className="py-2.5 border-b border-dashed border-slate-400 space-y-0.5 text-[11px]">
+            <div className="py-2.5 border-b border-dashed border-slate-400 space-y-0.5 text-[0.95em]">
               <p>
                 <strong>Cliente:</strong> {venta.clienteNombre}
               </p>
@@ -204,13 +277,13 @@ export function ComprobanteModal({
                 )}
               {venta.metodoPago === 'Mixto' && (
                 <p className="tabular-nums">
-                  Efec.: {formatCOP(venta.montoEfectivo || 0)} · Transf.:{' '}
-                  {formatCOP(venta.montoTransferencia || 0)}
+                  Efec.: <span className="whitespace-nowrap">{formatCOP(venta.montoEfectivo || 0)}</span> · Transf.:{' '}
+                  <span className="whitespace-nowrap">{formatCOP(venta.montoTransferencia || 0)}</span>
                 </p>
               )}
               {(venta.metodoPago === 'Transferencia' || venta.metodoPago === 'Mixto') &&
                 venta.transferenciaVerificada && (
-                  <p className="text-[10px] font-semibold">Transferencia verificada en app</p>
+                  <p className="text-[0.88em] font-semibold">Transferencia verificada en app</p>
                 )}
               {venta.estado === 'Anulada' && (
                 <div className="text-[#B42318] font-bold pt-1 space-y-0.5 break-words">
@@ -226,10 +299,10 @@ export function ComprobanteModal({
             </div>
 
             {/* Detail Table (NO IVA) */}
-            <table className="w-full my-3 border-collapse">
+            <table className="w-full my-3 border-collapse text-[0.94em]">
               <thead>
-                <tr className="border-b border-slate-400 text-left text-[11px]">
-                  <th className="py-1 pr-1 font-bold w-10 whitespace-nowrap">Cant.</th>
+                <tr className="border-b border-slate-400 text-left text-[0.92em]">
+                  <th className="py-1 pr-1 font-bold whitespace-nowrap">Cant.</th>
                   <th className="py-1 pr-1 font-bold">Descripción</th>
                   <th className="py-1 pr-1 font-bold text-right whitespace-nowrap">V. Unit.</th>
                   <th className="py-1 font-bold text-right whitespace-nowrap">Subtotal</th>
@@ -255,13 +328,13 @@ export function ComprobanteModal({
             <div className="border-t border-b border-dashed border-slate-400 py-2.5 space-y-1">
               {typeof venta.subtotalBruto === 'number' &&
                 ((venta.descuentoCop || 0) > 0 || (venta.redondeoCop || 0) !== 0) && (
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[0.95em]">
                     <span>Subtotal</span>
-                    <span className="tabular-nums">{formatCOP(venta.subtotalBruto)}</span>
+                    <span className="tabular-nums whitespace-nowrap">{formatCOP(venta.subtotalBruto)}</span>
                   </div>
                 )}
               {(venta.descuentoCop || 0) > 0 && (
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[0.95em]">
                   <span className="break-words">
                     Descuento{venta.descuentoMotivo ? ` (${venta.descuentoMotivo})` : ''}
                   </span>
@@ -271,42 +344,42 @@ export function ComprobanteModal({
                 </div>
               )}
               {(venta.redondeoCop || 0) !== 0 && (
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[0.95em]">
                   <span>Ajuste redondeo</span>
-                  <span className="tabular-nums">{formatCOP(venta.redondeoCop || 0)}</span>
+                  <span className="tabular-nums whitespace-nowrap">{formatCOP(venta.redondeoCop || 0)}</span>
                 </div>
               )}
-              <div className="flex items-center justify-between text-sm font-extrabold">
+              <div className="flex items-center justify-between gap-2 text-[1.16em] font-extrabold">
                 <span>TOTAL A PAGAR</span>
-                <span className="tabular-nums">{formatCOP(venta.totalPagar)}</span>
+                <span className="tabular-nums whitespace-nowrap">{formatCOP(venta.totalPagar)}</span>
               </div>
               {venta.metodoPago === 'Efectivo' && (
                 <>
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[0.95em]">
                     <span>Recibido en efectivo</span>
-                    <span className="tabular-nums">{formatCOP(venta.montoRecibido)}</span>
+                    <span className="tabular-nums whitespace-nowrap">{formatCOP(venta.montoRecibido)}</span>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] font-bold">
+                  <div className="flex items-center justify-between gap-2 text-[0.95em] font-bold">
                     <span>Vueltas</span>
-                    <span className="tabular-nums">{formatCOP(venta.vueltas)}</span>
+                    <span className="tabular-nums whitespace-nowrap">{formatCOP(venta.vueltas)}</span>
                   </div>
                 </>
               )}
               {venta.metodoPago === 'Mixto' && (
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between gap-2 text-[0.95em]">
                   <span>Efectivo / Transf.</span>
-                  <span className="tabular-nums">
+                  <span className="tabular-nums whitespace-nowrap">
                     {formatCOP(venta.montoEfectivo || 0)} / {formatCOP(venta.montoTransferencia || 0)}
                   </span>
                 </div>
               )}
               {venta.metodoPago === 'Fiado' && (
-                <p className="text-[11px] font-semibold text-slate-700 pt-0.5">
+                <p className="text-[0.95em] font-semibold text-slate-700 pt-0.5">
                   Registrado como saldo fiado / crédito interno.
                 </p>
               )}
               {venta.devoluciones && venta.devoluciones.length > 0 && (
-                <div className="pt-1 border-t border-dotted border-slate-400 text-[10px] space-y-0.5">
+                <div className="pt-1 border-t border-dotted border-slate-400 text-[0.88em] space-y-0.5">
                   <p className="font-bold">Devoluciones parciales registradas:</p>
                   {venta.devoluciones.map((d) => (
                     <p key={d.id} className="break-words tabular-nums">
@@ -318,7 +391,7 @@ export function ComprobanteModal({
             </div>
 
             {venta.observaciones && (
-              <p className="mt-2.5 text-[11px] text-slate-700 break-words">
+              <p className="mt-2.5 text-[0.95em] text-slate-700 break-words">
                 <strong>Nota:</strong> {venta.observaciones}
               </p>
             )}
@@ -328,10 +401,10 @@ export function ComprobanteModal({
               data-testid="recuadro-sello-firma"
               className="print-stamp-box mt-4 rounded-sm flex flex-col justify-end items-center px-2 py-1.5 text-center"
             >
-              <span className="text-[9px] leading-tight font-sans font-bold text-slate-700">
+              <span className="text-[0.82em] leading-tight font-sans font-bold text-slate-700">
                 {config.propietaria || 'Candelaria Pérez García'}
               </span>
-              <span className="text-[9px] leading-tight font-sans font-semibold text-slate-600">
+              <span className="text-[0.82em] leading-tight font-sans font-semibold text-slate-600">
                 Sello / Firma — {config.nombreComercial}
               </span>
             </div>
@@ -341,7 +414,7 @@ export function ComprobanteModal({
               const rawFooter = (config.leyendaPieTicket || '').trim();
               const includesGracias = /¡?\s*gracias por su compra\s*!?/i.test(rawFooter);
               return (
-                <div className="print-ticket-footer mt-2.5 pt-2 border-t border-slate-300 text-center text-[10px] leading-tight text-slate-700 space-y-1 break-words">
+                <div className="print-ticket-footer mt-2.5 pt-2 border-t border-slate-300 text-center text-[0.88em] leading-[1.3] text-slate-700 space-y-1 break-words">
                   <p className="whitespace-pre-line break-words">{rawFooter}</p>
                   {!includesGracias && (
                     <p className="font-bold pt-0.5">¡Gracias por su compra!</p>
