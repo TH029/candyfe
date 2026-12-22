@@ -321,6 +321,98 @@ export function getPreviousLocalDateKey(refKey = getTodayLocalKey()): string {
   return getLocalDateKey(dt);
 }
 
+export type QuickDateRangeKey = 'hoy' | 'ayer' | 'ultimos7' | 'mes' | 'todo';
+
+export function formatLocalDateDMY(dateKey: string): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return dateKey;
+  const [y, m, d] = parts;
+  if (!y || !m || !d) return dateKey;
+  return `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`;
+}
+
+export function getQuickDateRangeBounds(
+  preset: QuickDateRangeKey,
+  todayKey = getTodayLocalKey()
+): { fechaDesde: string; fechaHasta: string } {
+  if (preset === 'hoy') {
+    return { fechaDesde: todayKey, fechaHasta: todayKey };
+  }
+  if (preset === 'ayer') {
+    const yesterday = getPreviousLocalDateKey(todayKey);
+    return { fechaDesde: yesterday, fechaHasta: yesterday };
+  }
+  if (preset === 'ultimos7') {
+    const [y, m, d] = todayKey.split('-').map(Number);
+    const start = new Date(y, (m || 1) - 1, (d || 1) - 6);
+    return { fechaDesde: getLocalDateKey(start), fechaHasta: todayKey };
+  }
+  if (preset === 'mes') {
+    const [y, m] = todayKey.split('-');
+    return { fechaDesde: `${y}-${m}-01`, fechaHasta: todayKey };
+  }
+  return { fechaDesde: '', fechaHasta: '' };
+}
+
+export interface VentasDiaGroup {
+  dateKey: string;
+  label: string;
+  ventas: VentaInterna[];
+  cantidadTickets: number;
+  totalVendido: number;
+}
+
+/**
+ * Agrupa comprobantes por fecha calendario local (sin hora), ordenados del día
+ * más reciente al más antiguo. Solo suma ventas 'Registrada' en totalVendido
+ * y nunca expone costos ni ganancias.
+ */
+export function groupVentasByLocalDay(
+  ventas: VentaInterna[],
+  todayKey = getTodayLocalKey()
+): VentasDiaGroup[] {
+  const yesterdayKey = getPreviousLocalDateKey(todayKey);
+  const map = new Map<string, VentaInterna[]>();
+
+  for (const v of ventas) {
+    const key = getLocalDateKey(v.fecha) || 'sin-fecha';
+    const existing = map.get(key);
+    if (existing) existing.push(v);
+    else map.set(key, [v]);
+  }
+
+  const keys = Array.from(map.keys()).sort((a, b) => {
+    if (a === 'sin-fecha') return 1;
+    if (b === 'sin-fecha') return -1;
+    return b.localeCompare(a);
+  });
+
+  return keys.map((dateKey) => {
+    const dayVentas = (map.get(dateKey) || []).slice().sort((a, b) => {
+      const ta = new Date(a.fecha).getTime() || 0;
+      const tb = new Date(b.fecha).getTime() || 0;
+      return tb - ta;
+    });
+    const dmy = dateKey === 'sin-fecha' ? 'Sin fecha' : formatLocalDateDMY(dateKey);
+    const label =
+      dateKey === todayKey
+        ? `Hoy · ${dmy}`
+        : dateKey === yesterdayKey
+          ? `Ayer · ${dmy}`
+          : dmy;
+    const totalVendido = dayVentas
+      .filter((v) => v.estado === 'Registrada')
+      .reduce((sum, v) => sum + v.totalPagar, 0);
+    return {
+      dateKey,
+      label,
+      ventas: dayVentas,
+      cantidadTickets: dayVentas.length,
+      totalVendido,
+    };
+  });
+}
+
 export type DesgloseTransferenciaKey = BilleteraTransferencia | 'Sin especificar';
 
 export interface ResumenCierreCaja {
@@ -1117,16 +1209,24 @@ export interface RotationEntry {
   gananciaEstimada: number | null;
 }
 
+export interface RotationTotals {
+  totalUnidades: number;
+  totalIngresos: number;
+  utilidadTotal: number | null;
+}
+
 /**
- * Construye ranking de rotación de artículos/servicios en 7d, 30d o todo el historial.
+ * Construye ranking de rotación de artículos/servicios en hoy, 7d, 30d o todo el historial.
  */
 export function buildRotationSummary(params: {
   ventas: VentaInterna[];
   productos: ProductoInterno[];
-  periodo: '7d' | '30d' | 'todo';
+  periodo: 'hoy' | '7d' | '30d' | 'todo';
   nowMs?: number;
 }): RotationEntry[] {
   const now = params.nowMs ?? Date.now();
+  const todayKey =
+    params.nowMs !== undefined ? getLocalDateKey(new Date(now)) : getTodayLocalKey();
   const cutoffMs =
     params.periodo === '7d'
       ? now - 7 * 86400000
@@ -1138,7 +1238,9 @@ export function buildRotationSummary(params: {
 
   for (const v of params.ventas) {
     if (v.estado !== 'Registrada') continue;
-    if (cutoffMs > 0) {
+    if (params.periodo === 'hoy') {
+      if (getLocalDateKey(v.fecha) !== todayKey) continue;
+    } else if (cutoffMs > 0) {
       const t = new Date(v.fecha).getTime();
       if (Number.isNaN(t) || t < cutoffMs) continue;
     }
@@ -1180,6 +1282,31 @@ export function buildRotationSummary(params: {
       gananciaEstimada: e.hasCost ? e.ingresos - e.costoTotal : null,
     }))
     .sort((a, b) => b.unidades - a.unidades);
+}
+
+/**
+ * Resume totales agregados de unidades, facturación y utilidad del ranking.
+ */
+export function summarizeRotationTotals(entries: RotationEntry[]): RotationTotals {
+  let totalUnidades = 0;
+  let totalIngresos = 0;
+  let hasProfit = false;
+  let utilidadTotal = 0;
+
+  for (const e of entries) {
+    totalUnidades += e.unidades;
+    totalIngresos += e.ingresos;
+    if (e.gananciaEstimada !== null) {
+      hasProfit = true;
+      utilidadTotal += e.gananciaEstimada;
+    }
+  }
+
+  return {
+    totalUnidades,
+    totalIngresos,
+    utilidadTotal: hasProfit ? utilidadTotal : null,
+  };
 }
 
 /**

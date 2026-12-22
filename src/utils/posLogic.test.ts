@@ -4,6 +4,7 @@ import {
   buildAccountingCsv,
   buildFullBackupJson,
   buildMonthlyCsv,
+  buildRotationSummary,
   calculateArqueoTotal,
   calculateCashChange,
   calculateCashCloseSummary,
@@ -19,12 +20,15 @@ import {
   expandStockDeltaItems,
   filterPedidos,
   filterVentasAuditoria,
+  formatLocalDateDMY,
   formatTicketNumber,
   generateUniqueSku,
   getComboAvailableStock,
   getDaysSinceBackup,
   getDormantProducts,
   getExpirationStatus,
+  getQuickDateRangeBounds,
+  groupVentasByLocalDay,
   isFreeSaleItem,
   isSkuTaken,
   isStockLow,
@@ -34,6 +38,7 @@ import {
   parseEditableUnitPrice,
   resolveVolumeUnitPrice,
   restoreFiadoSaldoAfterAbonoDelete,
+  summarizeRotationTotals,
   validateFullBackupJson,
 } from './posLogic';
 import {
@@ -850,4 +855,219 @@ test('validateFullBackupJson stays backwards-compatible with v1.2 Bloque A backu
     assert.deepEqual(res.backup.auditoria, []);
   }
 });
+
+test('formatLocalDateDMY, getQuickDateRangeBounds, and groupVentasByLocalDay', () => {
+  assert.equal(formatLocalDateDMY('2026-12-22'), '22/12/2026');
+  assert.deepEqual(getQuickDateRangeBounds('hoy', '2026-12-22'), {
+    fechaDesde: '2026-12-22',
+    fechaHasta: '2026-12-22',
+  });
+  assert.deepEqual(getQuickDateRangeBounds('ayer', '2026-12-22'), {
+    fechaDesde: '2026-12-21',
+    fechaHasta: '2026-12-21',
+  });
+  assert.deepEqual(getQuickDateRangeBounds('ultimos7', '2026-12-22'), {
+    fechaDesde: '2026-12-16',
+    fechaHasta: '2026-12-22',
+  });
+  assert.deepEqual(getQuickDateRangeBounds('mes', '2026-12-22'), {
+    fechaDesde: '2026-12-01',
+    fechaHasta: '2026-12-22',
+  });
+  assert.deepEqual(getQuickDateRangeBounds('todo', '2026-12-22'), {
+    fechaDesde: '',
+    fechaHasta: '',
+  });
+
+  const makeVenta = (id: string, fechaLocal: string, totalPagar: number, estado: 'Registrada' | 'Anulada' = 'Registrada'): VentaInterna => ({
+    id,
+    numeroTicket: 1,
+    fecha: fechaLocal,
+    clienteNombre: 'Mostrador',
+    atendidoPor: 'Caja',
+    metodoPago: 'Efectivo',
+    items: [],
+    totalPagar,
+    montoRecibido: totalPagar,
+    vueltas: 0,
+    estado,
+  });
+
+  const groups = groupVentasByLocalDay(
+    [
+      makeVenta('v1', new Date(2026, 11, 20, 10, 0).toISOString(), 5000),
+      makeVenta('v2', new Date(2026, 11, 22, 9, 0).toISOString(), 12000),
+      makeVenta('v3', new Date(2026, 11, 22, 15, 30).toISOString(), 8000),
+      makeVenta('v4', new Date(2026, 11, 22, 16, 0).toISOString(), 99000, 'Anulada'),
+      makeVenta('v5', new Date(2026, 11, 21, 14, 0).toISOString(), 7500),
+    ],
+    '2026-12-22'
+  );
+
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].label, 'Hoy · 22/12/2026');
+  assert.equal(groups[0].cantidadTickets, 3);
+  assert.equal(groups[0].totalVendido, 20000);
+  assert.equal(groups[0].ventas[0].id, 'v4');
+
+  assert.equal(groups[1].label, 'Ayer · 21/12/2026');
+  assert.equal(groups[1].cantidadTickets, 1);
+  assert.equal(groups[1].totalVendido, 7500);
+
+  assert.equal(groups[2].label, '20/12/2026');
+  assert.equal(groups[2].cantidadTickets, 1);
+  assert.equal(groups[2].totalVendido, 5000);
+});
+
+test('buildRotationSummary supports hoy by local calendar date and summarizeRotationTotals aggregates correctly', () => {
+  const productos: ProductoInterno[] = [
+    {
+      id: 'p-cuad',
+      codigoBarras: '7701',
+      sku: 'CUAD-1',
+      nombre: 'Cuaderno Norma',
+      categoria: 'Cuadernos y Libros',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 3000,
+      precioVentaFinal: 5000,
+      stockActual: 20,
+      stockMinimo: 2,
+      esServicio: false,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    {
+      id: 's-imp',
+      codigoBarras: '',
+      sku: 'IMP-1',
+      nombre: 'Impresión BN',
+      categoria: 'Impresión y Copias',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Hoja',
+      unidadVenta: 'Hoja',
+      factorConversion: 1,
+      costoUnitarioConIva: 0,
+      precioVentaFinal: 500,
+      stockActual: 0,
+      stockMinimo: 0,
+      esServicio: true,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+  ];
+
+  const makeVenta = (
+    id: string,
+    fecha: string,
+    items: VentaInterna['items'],
+    estado: 'Registrada' | 'Anulada' = 'Registrada'
+  ): VentaInterna => ({
+    id,
+    numeroTicket: 1,
+    fecha,
+    clienteNombre: 'Mostrador',
+    atendidoPor: 'Caja',
+    metodoPago: 'Efectivo',
+    items,
+    totalPagar: items.reduce((s, it) => s + it.subtotal, 0),
+    montoRecibido: items.reduce((s, it) => s + it.subtotal, 0),
+    vueltas: 0,
+    estado,
+  });
+
+  // 22/12/2026 09:00 local time
+  const nowMs = new Date(2026, 11, 22, 9, 0, 0).getTime();
+
+  const ventas: VentaInterna[] = [
+    // Hoy registrada con devolución parcial (3 comprados - 1 devuelto = 2 netos)
+    makeVenta('v-hoy-1', new Date(2026, 11, 22, 8, 15, 0).toISOString(), [
+      {
+        productId: 'p-cuad',
+        descripcion: 'Cuaderno Norma',
+        cantidad: 3,
+        cantidadDevuelta: 1,
+        valorUnitario: 5000,
+        costoUnitarioSnapshot: 3000,
+        subtotal: 15000,
+      },
+    ]),
+    // Hoy servicio sin costo
+    makeVenta('v-hoy-2', new Date(2026, 11, 22, 8, 45, 0).toISOString(), [
+      {
+        productId: 's-imp',
+        descripcion: 'Impresión BN',
+        cantidad: 4,
+        valorUnitario: 500,
+        subtotal: 2000,
+      },
+    ]),
+    // Hoy ANULADA (debe excluirse)
+    makeVenta(
+      'v-hoy-anulada',
+      new Date(2026, 11, 22, 7, 30, 0).toISOString(),
+      [
+        {
+          productId: 'p-cuad',
+          descripcion: 'Cuaderno Norma',
+          cantidad: 10,
+          valorUnitario: 5000,
+          subtotal: 50000,
+        },
+      ],
+      'Anulada'
+    ),
+    // Ayer 23:30 local (menos de 24h atrás, pero NO es hoy)
+    makeVenta('v-ayer', new Date(2026, 11, 21, 23, 30, 0).toISOString(), [
+      {
+        productId: 'p-cuad',
+        descripcion: 'Cuaderno Norma',
+        cantidad: 5,
+        valorUnitario: 5000,
+        subtotal: 25000,
+      },
+    ]),
+  ];
+
+  const hoyEntries = buildRotationSummary({ ventas, productos, periodo: 'hoy', nowMs });
+  assert.equal(hoyEntries.length, 2);
+  // Ordenado por unidades descendente: Impresión (4 und) antes que Cuaderno (2 und netas)
+  assert.equal(hoyEntries[0].productId, 's-imp');
+  assert.equal(hoyEntries[0].unidades, 4);
+  assert.equal(hoyEntries[0].ingresos, 2000);
+  assert.equal(hoyEntries[0].gananciaEstimada, null);
+
+  assert.equal(hoyEntries[1].productId, 'p-cuad');
+  assert.equal(hoyEntries[1].unidades, 2);
+  assert.equal(hoyEntries[1].ingresos, 10000);
+  assert.equal(hoyEntries[1].gananciaEstimada, 4000);
+
+  const hoyTotals = summarizeRotationTotals(hoyEntries);
+  assert.deepEqual(hoyTotals, {
+    totalUnidades: 6,
+    totalIngresos: 12000,
+    utilidadTotal: 4000,
+  });
+
+  // Cuando no hay ventas hoy
+  const emptyHoy = buildRotationSummary({
+    ventas: ventas.filter((v) => v.id === 'v-ayer'),
+    productos,
+    periodo: 'hoy',
+    nowMs,
+  });
+  assert.equal(emptyHoy.length, 0);
+  assert.deepEqual(summarizeRotationTotals(emptyHoy), {
+    totalUnidades: 0,
+    totalIngresos: 0,
+    utilidadTotal: null,
+  });
+
+  // En 7d sí incluye la venta de ayer
+  const weekEntries = buildRotationSummary({ ventas, productos, periodo: '7d', nowMs });
+  assert.equal(weekEntries.find((e) => e.productId === 'p-cuad')?.unidades, 7);
+});
+
 

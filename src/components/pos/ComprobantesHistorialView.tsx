@@ -24,7 +24,13 @@ import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
 import {
   buildRotationSummary,
   filterVentasAuditoria,
+  formatLocalDateDMY,
   formatTicketNumber,
+  getQuickDateRangeBounds,
+  getTodayLocalKey,
+  groupVentasByLocalDay,
+  QuickDateRangeKey,
+  summarizeRotationTotals,
 } from '../../utils/posLogic';
 import {
   getRemainingLockoutSeconds,
@@ -73,12 +79,52 @@ export function ComprobantesHistorialView({
   onDevolucionParcial,
 }: ComprobantesHistorialViewProps) {
   const [tab, setTab] = useState<'ventas' | 'cierres' | 'rotacion'>('ventas');
-  const [rotPeriodo, setRotPeriodo] = useState<'7d' | '30d' | 'todo'>('30d');
+  const [rotPeriodo, setRotPeriodo] = useState<'hoy' | '7d' | '30d' | 'todo'>('30d');
   const [busqueda, setBusqueda] = useState('');
   const [filtroMetodo, setFiltroMetodo] = useState<'Todos' | MetodoPagoInterno>('Todos');
   const [filtroOperador, setFiltroOperador] = useState<string>('Todos');
-  const [fechaDesde, setFechaDesde] = useState('');
-  const [fechaHasta, setFechaHasta] = useState('');
+  const QUICK_RANGE_KEY = 'candyfe_historial_quick_range';
+  const loadInitialQuickRange = (): QuickDateRangeKey => {
+    try {
+      const saved = window.localStorage.getItem(QUICK_RANGE_KEY);
+      if (
+        saved === 'hoy' ||
+        saved === 'ayer' ||
+        saved === 'ultimos7' ||
+        saved === 'mes' ||
+        saved === 'todo'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+    return 'todo';
+  };
+
+  const [filtroRapido, setFiltroRapido] = useState<QuickDateRangeKey | null>(
+    loadInitialQuickRange
+  );
+  const [fechaDesde, setFechaDesde] = useState<string>(() => {
+    const init = loadInitialQuickRange();
+    return getQuickDateRangeBounds(init).fechaDesde;
+  });
+  const [fechaHasta, setFechaHasta] = useState<string>(() => {
+    const init = loadInitialQuickRange();
+    return getQuickDateRangeBounds(init).fechaHasta;
+  });
+
+  const applyQuickRange = (preset: QuickDateRangeKey) => {
+    const bounds = getQuickDateRangeBounds(preset);
+    setFiltroRapido(preset);
+    setFechaDesde(bounds.fechaDesde);
+    setFechaHasta(bounds.fechaHasta);
+    try {
+      window.localStorage.setItem(QUICK_RANGE_KEY, preset);
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+  };
 
   // Modal anulación
   const [ventaAAnular, setVentaAAnular] = useState<VentaInterna | null>(null);
@@ -348,6 +394,11 @@ export function ComprobantesHistorialView({
     [ventas, busqueda, filtroMetodo, filtroOperador, fechaDesde, fechaHasta]
   );
 
+  const groupedVentas = useMemo(
+    () => groupVentasByLocalDay(filteredVentas),
+    [filteredVentas]
+  );
+
   const filteredCierres = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return cierres.filter((c) => {
@@ -390,10 +441,12 @@ export function ComprobantesHistorialView({
     [filteredCierres]
   );
 
-  const totalRotIngresos = useMemo(
-    () => rotationEntries.reduce((sum, r) => sum + r.ingresos, 0),
+  const rotationTotals = useMemo(
+    () => summarizeRotationTotals(rotationEntries),
     [rotationEntries]
   );
+
+  const totalRotIngresos = rotationTotals.totalIngresos;
 
   const hasFilters =
     busqueda.trim() !== '' ||
@@ -406,8 +459,7 @@ export function ComprobantesHistorialView({
     setBusqueda('');
     setFiltroMetodo('Todos');
     setFiltroOperador('Todos');
-    setFechaDesde('');
-    setFechaHasta('');
+    applyQuickRange('todo');
   };
 
   return (
@@ -516,7 +568,10 @@ export function ComprobantesHistorialView({
                 type="date"
                 aria-label="Fecha desde"
                 value={fechaDesde}
-                onChange={(e) => setFechaDesde(e.target.value)}
+                onChange={(e) => {
+                  setFiltroRapido(null);
+                  setFechaDesde(e.target.value);
+                }}
                 className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-[#F7F9FC] text-xs font-medium text-[#0A2540] focus:bg-white focus:border-[#1E5EFF] focus:outline-none"
               />
             </div>
@@ -526,7 +581,10 @@ export function ComprobantesHistorialView({
                 type="date"
                 aria-label="Fecha hasta"
                 value={fechaHasta}
-                onChange={(e) => setFechaHasta(e.target.value)}
+                onChange={(e) => {
+                  setFiltroRapido(null);
+                  setFechaHasta(e.target.value);
+                }}
                 className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-[#F7F9FC] text-xs font-medium text-[#0A2540] focus:bg-white focus:border-[#1E5EFF] focus:outline-none"
               />
             </div>
@@ -568,152 +626,210 @@ export function ComprobantesHistorialView({
       {/* Content */}
       {tab === 'ventas' && (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+          {/* Filtros rápidos de fecha */}
+          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="group"
+              aria-label="Filtros rápidos de fecha"
+              className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg"
+            >
+              {(
+                [
+                  { id: 'hoy', label: 'Hoy' },
+                  { id: 'ayer', label: 'Ayer' },
+                  { id: 'ultimos7', label: 'Últimos 7 días' },
+                  { id: 'mes', label: 'Este mes' },
+                  { id: 'todo', label: 'Todo' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyQuickRange(preset.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                    filtroRapido === preset.id
+                      ? 'bg-[#1E5EFF] text-white shadow-xs'
+                      : 'text-[#5B6770] hover:text-[#0A2540] hover:bg-white/70'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs font-semibold text-[#5B6770] tabular-nums whitespace-nowrap">
+              {filteredVentas.length} {filteredVentas.length === 1 ? 'ticket' : 'tickets'} ·{' '}
+              <span className="font-bold text-[#0A2540]">{formatCOP(totalRegistrado)}</span>
+            </p>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-[#5B6770]">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-[#5B6770]">
                 <tr>
-                  <th className="py-2 px-3">Ticket</th>
-                  <th className="py-2 px-3">Fecha</th>
-                  <th className="py-2 px-3">Cliente</th>
-                  <th className="py-2 px-3">Atendió</th>
-                  <th className="py-2 px-3">Método</th>
-                  <th className="py-2 px-3">Estado</th>
-                  <th className="py-2 px-3 text-right">Total</th>
-                  <th className="py-2 px-3 text-right">Acciones</th>
+                  <th className="py-2 px-2">Ticket</th>
+                  <th className="py-2 px-2">Fecha</th>
+                  <th className="py-2 px-2">Cliente</th>
+                  <th className="py-2 px-2">Atendió</th>
+                  <th className="py-2 px-2">Método</th>
+                  <th className="py-2 px-2">Estado</th>
+                  <th className="py-2 px-2 text-right">Total</th>
+                  <th className="py-2 px-2 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredVentas.length === 0 ? (
+                {groupedVentas.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-[#5B6770]">
                       No hay comprobantes registrados con esos filtros.
                     </td>
                   </tr>
                 ) : (
-                  filteredVentas.map((v) => {
-                    const totalDev = (v.devoluciones || []).reduce(
-                      (s, d) => s + (d.totalDevuelto || 0),
-                      0
-                    );
-                    const hasReturnable = v.items.some(
-                      (item) => item.cantidad - (item.cantidadDevuelta || 0) > 0
-                    );
-                    return (
-                      <tr key={v.id} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-mono font-bold text-[#0A2540] tabular-nums whitespace-nowrap">
-                          {formatTicketNumber(v.numeroTicket)}
-                        </td>
-                        <td className="py-2 px-3 text-[#5B6770] tabular-nums whitespace-nowrap">
-                          {formatDateTimeCO(v.fecha)}
-                        </td>
-                        <td className="py-2 px-3 font-medium text-[#0A2540]">
-                          <span>{v.clienteNombre}</span>
-                          {v.observaciones && (
-                            <span className="block text-[10px] text-[#5B6770] truncate max-w-[160px]" title={v.observaciones}>
-                              {v.observaciones}
+                  groupedVentas.map((group) => (
+                    <React.Fragment key={group.dateKey}>
+                      <tr
+                        data-testid={`day-header-${group.dateKey}`}
+                        className="bg-slate-100 border-y border-slate-300"
+                      >
+                        <td colSpan={8} className="py-2 px-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-[#0A2540]">{group.label}</span>
+                            <span className="font-bold text-[#1E5EFF] tabular-nums whitespace-nowrap">
+                              {group.cantidadTickets}{' '}
+                              {group.cantidadTickets === 1 ? 'ticket' : 'tickets'} ·{' '}
+                              {formatCOP(group.totalVendido)}
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-[#1B1F24] font-semibold whitespace-nowrap">
-                          {v.atendidoPor}
-                        </td>
-                        <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
-                          <span className="block font-semibold">{v.metodoPago}</span>
-                          {v.metodoPago === 'Mixto' && (
-                            <span className="block text-[10px] text-[#5B6770] tabular-nums">
-                              Ef: {formatCOP(v.montoEfectivo || 0)} · Tr: {formatCOP(v.montoTransferencia || 0)}
-                            </span>
-                          )}
-                          {(v.metodoPago === 'Transferencia' || v.metodoPago === 'Mixto') &&
-                            (v.billeteraTransferencia || v.referenciaTransferencia) && (
-                              <span className="block text-[10px] text-[#5B6770] truncate max-w-[155px]">
-                                {[v.billeteraTransferencia, v.referenciaTransferencia]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </span>
-                            )}
-                        </td>
-                        <td
-                          className={`py-2 px-3 font-semibold whitespace-nowrap ${
-                            v.estado === 'Registrada' ? 'text-[#027A48]' : 'text-[#B42318]'
-                          }`}
-                        >
-                          <span className="block">{v.estado}</span>
-                          {totalDev > 0 && (
-                            <span className="block text-[10px] font-semibold text-[#B54708] tabular-nums">
-                              Dev. parcial: -{formatCOP(totalDev)}
-                            </span>
-                          )}
-                          {v.estado === 'Anulada' && v.motivoAnulacion && (
-                            <span
-                              title={`${v.motivoAnulacion}${v.anuladaEn ? ` (${formatDateTimeCO(v.anuladaEn)})` : ''}`}
-                              className="block text-[10px] font-normal text-[#B42318]/80 truncate max-w-[140px]"
-                            >
-                              {v.motivoAnulacion}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-right font-bold tabular-nums text-[#0A2540] whitespace-nowrap">
-                          <span className="block">{formatCOP(v.totalPagar)}</span>
-                          {(v.descuentoCop || 0) > 0 && (
-                            <span className="block text-[10px] font-normal text-[#B54708]">
-                              Desc: -{formatCOP(v.descuentoCop || 0)}
-                            </span>
-                          )}
-                          {(v.redondeoCop || 0) !== 0 && (
-                            <span className="block text-[10px] font-normal text-slate-500">
-                              Red: {(v.redondeoCop || 0) > 0 ? '+' : ''}
-                              {formatCOP(v.redondeoCop || 0)}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onVerComprobante(v)}
-                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
-                            >
-                              <Printer size={13} />
-                              <span>Recibo</span>
-                            </button>
-                            {v.estado === 'Registrada' && v.metodoPago !== 'Fiado' && (
-                              <button
-                                type="button"
-                                onClick={() => openCambiarPagoModal(v)}
-                                title="Corregir medio de pago (Efectivo / Transferencia / Mixto)"
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 hover:border-[#1E5EFF] hover:text-[#1E5EFF] text-slate-600 text-xs font-semibold"
-                              >
-                                <ArrowLeftRight size={13} />
-                                <span>Pago</span>
-                              </button>
-                            )}
-                            {v.estado === 'Registrada' && onDevolucionParcial && hasReturnable && (
-                              <button
-                                type="button"
-                                onClick={() => openDevolucionModal(v)}
-                                title="Devolución parcial / cambio"
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 hover:border-[#F79009] hover:text-[#B54708] text-slate-600 text-xs font-semibold"
-                              >
-                                <Undo2 size={13} />
-                                <span>Devol.</span>
-                              </button>
-                            )}
-                            {v.estado === 'Registrada' && (
-                              <button
-                                type="button"
-                                onClick={() => openAnularModal(v)}
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 hover:border-[#F04438] hover:text-[#B42318] text-slate-600 text-xs font-semibold"
-                              >
-                                <RotateCcw size={13} />
-                                <span>Anular</span>
-                              </button>
-                            )}
                           </div>
                         </td>
                       </tr>
-                    );
-                  })
+                      {group.ventas.map((v) => {
+                        const totalDev = (v.devoluciones || []).reduce(
+                          (s, d) => s + (d.totalDevuelto || 0),
+                          0
+                        );
+                        const hasReturnable = v.items.some(
+                          (item) => item.cantidad - (item.cantidadDevuelta || 0) > 0
+                        );
+                        return (
+                          <tr key={v.id} className="hover:bg-slate-50/70">
+                            <td className="py-2 px-2 font-mono font-bold text-[#0A2540] tabular-nums whitespace-nowrap">
+                              {formatTicketNumber(v.numeroTicket)}
+                            </td>
+                            <td className="py-2 px-2 text-[#5B6770] text-[11px] leading-tight tabular-nums max-w-[92px]">
+                              {formatDateTimeCO(v.fecha)}
+                            </td>
+                            <td className="py-2 px-2 font-medium text-[#0A2540] leading-tight max-w-[140px]">
+                              <span className="block break-words">{v.clienteNombre}</span>
+                              {v.observaciones && (
+                                <span
+                                  className="block text-[10px] text-[#5B6770] truncate max-w-[130px]"
+                                  title={v.observaciones}
+                                >
+                                  {v.observaciones}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-[#1B1F24] font-semibold leading-tight max-w-[125px] break-words">
+                              {v.atendidoPor}
+                            </td>
+                            <td className="py-2 px-2 text-slate-700 leading-tight whitespace-nowrap">
+                              <span className="block font-semibold">{v.metodoPago}</span>
+                              {v.metodoPago === 'Mixto' && (
+                                <span className="block text-[10px] text-[#5B6770] tabular-nums">
+                                  Ef: {formatCOP(v.montoEfectivo || 0)} · Tr:{' '}
+                                  {formatCOP(v.montoTransferencia || 0)}
+                                </span>
+                              )}
+                              {(v.metodoPago === 'Transferencia' || v.metodoPago === 'Mixto') &&
+                                (v.billeteraTransferencia || v.referenciaTransferencia) && (
+                                  <span className="block text-[10px] text-[#5B6770] truncate max-w-[130px]">
+                                    {[v.billeteraTransferencia, v.referenciaTransferencia]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                )}
+                            </td>
+                            <td
+                              className={`py-2 px-2 font-semibold leading-tight whitespace-nowrap ${
+                                v.estado === 'Registrada' ? 'text-[#027A48]' : 'text-[#B42318]'
+                              }`}
+                            >
+                              <span className="block">{v.estado}</span>
+                              {totalDev > 0 && (
+                                <span className="block text-[10px] font-semibold text-[#B54708] tabular-nums">
+                                  Dev. parcial: -{formatCOP(totalDev)}
+                                </span>
+                              )}
+                              {v.estado === 'Anulada' && v.motivoAnulacion && (
+                                <span
+                                  title={`${v.motivoAnulacion}${v.anuladaEn ? ` (${formatDateTimeCO(v.anuladaEn)})` : ''}`}
+                                  className="block text-[10px] font-normal text-[#B42318]/80 truncate max-w-[115px]"
+                                >
+                                  {v.motivoAnulacion}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-right font-bold tabular-nums text-[#0A2540] whitespace-nowrap">
+                              <span className="block">{formatCOP(v.totalPagar)}</span>
+                              {(v.descuentoCop || 0) > 0 && (
+                                <span className="block text-[10px] font-normal text-[#B54708]">
+                                  Desc: -{formatCOP(v.descuentoCop || 0)}
+                                </span>
+                              )}
+                              {(v.redondeoCop || 0) !== 0 && (
+                                <span className="block text-[10px] font-normal text-slate-500">
+                                  Red: {(v.redondeoCop || 0) > 0 ? '+' : ''}
+                                  {formatCOP(v.redondeoCop || 0)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onVerComprobante(v)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-[11px] font-semibold"
+                                >
+                                  <Printer size={12} />
+                                  <span>Recibo</span>
+                                </button>
+                                {v.estado === 'Registrada' && v.metodoPago !== 'Fiado' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openCambiarPagoModal(v)}
+                                    title="Corregir medio de pago (Efectivo / Transferencia / Mixto)"
+                                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border border-slate-200 hover:border-[#1E5EFF] hover:text-[#1E5EFF] text-slate-600 text-[11px] font-semibold"
+                                  >
+                                    <ArrowLeftRight size={12} />
+                                    <span>Pago</span>
+                                  </button>
+                                )}
+                                {v.estado === 'Registrada' && onDevolucionParcial && hasReturnable && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDevolucionModal(v)}
+                                    title="Devolución parcial / cambio"
+                                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border border-slate-200 hover:border-[#F79009] hover:text-[#B54708] text-slate-600 text-[11px] font-semibold"
+                                  >
+                                    <Undo2 size={12} />
+                                    <span>Devol.</span>
+                                  </button>
+                                )}
+                                {v.estado === 'Registrada' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAnularModal(v)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border border-slate-200 hover:border-[#F04438] hover:text-[#B42318] text-slate-600 text-[11px] font-semibold"
+                                  >
+                                    <RotateCcw size={12} />
+                                    <span>Anular</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))
                 )}
               </tbody>
             </table>
@@ -794,12 +910,14 @@ export function ComprobantesHistorialView({
             <div>
               <h3 className="text-sm font-bold text-[#0A2540]">Ranking de artículos y servicios más vendidos</h3>
               <p className="text-xs text-[#5B6770]">
-                Excluye ventas anuladas y descuenta unidades con devolución parcial.
+                Excluye ventas anuladas y descuenta unidades con devolución parcial
+                {rotPeriodo === 'hoy' ? ` · Hoy (${formatLocalDateDMY(getTodayLocalKey())})` : ''}.
               </p>
             </div>
             <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100 text-xs">
               {(
                 [
+                  { id: 'hoy', label: 'Hoy' },
                   { id: '7d', label: 'Últimos 7 días' },
                   { id: '30d', label: 'Últimos 30 días' },
                   { id: 'todo', label: 'Todo' },
@@ -822,7 +940,9 @@ export function ComprobantesHistorialView({
           <div className="p-4 space-y-2.5">
             {rotationEntries.length === 0 ? (
               <p className="text-sm text-[#5B6770] py-8 text-center">
-                No hay ventas registradas en este periodo.
+                {rotPeriodo === 'hoy'
+                  ? 'Aún no hay ventas registradas hoy'
+                  : 'No hay ventas registradas en este periodo.'}
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -858,6 +978,35 @@ export function ComprobantesHistorialView({
                 })}
               </div>
             )}
+          </div>
+
+          <div
+            data-testid="ranking-summary-footer"
+            className="px-4 py-2.5 border-t border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums"
+          >
+            <span className="font-semibold text-[#5B6770]">
+              Resumen del periodo
+            </span>
+            <div className="flex flex-wrap items-center gap-4">
+              <span className="text-[#5B6770]">
+                Unidades vendidas:{' '}
+                <strong className="text-[#0A2540]">{rotationTotals.totalUnidades} und</strong>
+              </span>
+              <span className="text-[#5B6770]">
+                Total facturado:{' '}
+                <strong className="text-[#1E5EFF]">
+                  {formatCOP(rotationTotals.totalIngresos)}
+                </strong>
+              </span>
+              {canSeeCosts && rotationTotals.utilidadTotal !== null && (
+                <span className="text-[#5B6770]">
+                  Utilidad total:{' '}
+                  <strong className="text-[#027A48]">
+                    {formatCOP(rotationTotals.utilidadTotal)}
+                  </strong>
+                </span>
+              )}
+            </div>
           </div>
         </div>
       )}
