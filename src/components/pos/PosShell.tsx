@@ -267,7 +267,7 @@ export function PosShell({
   const activeLabel = NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'Caja y Ventas';
 
   return (
-    <div className="w-full min-h-screen flex bg-[#F7F9FC] text-[#1B1F24] overflow-x-hidden">
+    <div className="w-full min-h-screen flex bg-[#F7F9FC] text-[#1B1F24] overflow-x-clip">
       {/* Desktop Collapsible Slim Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 h-screen sticky top-0 no-print transition-[width] duration-200 ${

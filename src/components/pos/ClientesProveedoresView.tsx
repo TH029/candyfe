@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Copy, HandCoins, Lock, Plus, Printer, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, Copy, HandCoins, Lock, Plus, Printer, Trash2, X } from 'lucide-react';
 import {
   AbonoFiado,
   ClienteInterno,
@@ -9,7 +9,7 @@ import {
   Proveedor,
 } from '../../types/pos';
 import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
-import { copyTextWithFallback } from '../../utils/posLogic';
+import { copyTextWithFallback, parseSafeNumber } from '../../utils/posLogic';
 import {
   getRemainingLockoutSeconds,
   PinLockoutState,
@@ -27,6 +27,7 @@ interface ClientesProveedoresViewProps {
   allowedPinHashes: string[];
   onSaveCliente: (cli: ClienteInterno) => void;
   onUpdateClienteLimite?: (clienteId: string, limite: number) => void;
+  onDeleteCliente?: (clienteId: string) => void;
   onSaveProveedor: (prov: Proveedor) => void;
   onRegistrarAbono: (abono: AbonoFiado) => void;
   onDeleteAbono: (abonoId: string) => void;
@@ -42,6 +43,7 @@ export function ClientesProveedoresView({
   allowedPinHashes,
   onSaveCliente,
   onUpdateClienteLimite,
+  onDeleteCliente,
   onSaveProveedor,
   onRegistrarAbono,
   onDeleteAbono,
@@ -91,7 +93,19 @@ export function ClientesProveedoresView({
   const [pDir, setPDir] = useState('');
   const [pNotas, setPNotas] = useState('');
 
-  const totalFiados = clientes.reduce((sum, c) => sum + c.saldoFiado, 0);
+  // Eliminar cliente modal
+  const [clienteAEliminar, setClienteAEliminar] = useState<ClienteInterno | null>(null);
+
+  const totalFiados = useMemo(
+    () => clientes.reduce((sum, c) => sum + Math.max(0, parseSafeNumber(c.saldoFiado)), 0),
+    [clientes]
+  );
+
+  const handleConfirmDeleteCliente = () => {
+    if (!clienteAEliminar || !onDeleteCliente) return;
+    onDeleteCliente(clienteAEliminar.id);
+    setClienteAEliminar(null);
+  };
 
   const handleSaveCli = (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,84 +318,109 @@ export function ClientesProveedoresView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {clientes.map((c) => {
-                    const overLimit = c.limiteFiado > 0 && c.saldoFiado >= c.limiteFiado;
-                    return (
-                      <tr key={c.id}>
-                        <td className="py-2 px-3">
-                          <p className="font-bold text-[#0A2540]">{c.nombre}</p>
-                          <p className="text-[11px] text-slate-500 font-mono">{c.documento || 'Sin doc.'}</p>
-                          {c.notasPedidos && (
-                            <p className="text-[11px] text-slate-500 truncate max-w-[200px]">
-                              {c.notasPedidos}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-xs text-slate-600">
-                          <p>{c.telefono || '—'}</p>
-                          {c.correo && <p className="text-[#1E5EFF]">{c.correo}</p>}
-                          {c.direccion && <p>{c.direccion}</p>}
-                        </td>
-                        <td className="py-2 px-3 text-right text-xs tabular-nums whitespace-nowrap">
-                          <span className="font-semibold text-slate-700">
-                            {formatCOP(c.limiteFiado)}
-                          </span>
-                          {onUpdateClienteLimite && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLimiteEditando(c);
-                                setLimiteValorStr(String(c.limiteFiado));
-                              }}
-                              className="ml-1.5 text-[11px] font-bold text-[#1E5EFF] hover:underline"
-                            >
-                              Editar
-                            </button>
-                          )}
-                        </td>
-                        <td
-                          className={`py-2 px-3 text-right font-extrabold tabular-nums whitespace-nowrap ${
-                            c.saldoFiado > 0 ? 'text-[#B54708]' : 'text-[#027A48]'
-                          }`}
-                        >
-                          {formatCOP(c.saldoFiado)}
-                          {overLimit && (
-                            <span className="block text-[10px] font-bold text-[#B42318]">
-                              Cupo alcanzado
+                  {clientes.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 px-4 text-center text-sm text-slate-500">
+                        No hay clientes registrados.
+                      </td>
+                    </tr>
+                  ) : (
+                    clientes.map((c) => {
+                      const saldoActual = Math.max(0, parseSafeNumber(c.saldoFiado));
+                      const limiteActual = Math.max(0, parseSafeNumber(c.limiteFiado));
+                      const overLimit = limiteActual > 0 && saldoActual >= limiteActual;
+                      return (
+                        <tr key={c.id}>
+                          <td className="py-2 px-3">
+                            <p className="font-bold text-[#0A2540]">{c.nombre}</p>
+                            <p className="text-[11px] text-slate-500 font-mono">{c.documento || 'Sin doc.'}</p>
+                            {c.notasPedidos && (
+                              <p className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                                {c.notasPedidos}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-xs text-slate-600">
+                            <p>{c.telefono || '—'}</p>
+                            {c.correo && <p className="text-[#1E5EFF]">{c.correo}</p>}
+                            {c.direccion && <p>{c.direccion}</p>}
+                          </td>
+                          <td className="py-2 px-3 text-right text-xs tabular-nums whitespace-nowrap">
+                            <span className="font-semibold text-slate-700">
+                              {formatCOP(limiteActual)}
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          {c.saldoFiado > 0 ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleCopyRecordatorio(c)}
-                                title="Copiar recordatorio para WhatsApp"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-                              >
-                                <Copy size={13} />
-                                <span>WhatsApp</span>
-                              </button>
+                            {onUpdateClienteLimite && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setAbonoCliente(c);
-                                  setAbonoMonto(String(c.saldoFiado));
+                                  setLimiteEditando(c);
+                                  setLimiteValorStr(String(limiteActual));
                                 }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-bold"
+                                className="ml-1.5 text-[11px] font-bold text-[#1E5EFF] hover:underline"
                               >
-                                <HandCoins size={14} />
-                                <span>Registrar abono</span>
+                                Editar
                               </button>
+                            )}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-extrabold tabular-nums whitespace-nowrap ${
+                              saldoActual > 0 ? 'text-[#B54708]' : 'text-[#027A48]'
+                            }`}
+                          >
+                            {formatCOP(saldoActual)}
+                            {overLimit && (
+                              <span className="block text-[10px] font-bold text-[#B42318]">
+                                Cupo alcanzado
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {saldoActual > 0 ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyRecordatorio(c)}
+                                    title="Copiar recordatorio para WhatsApp"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                                  >
+                                    <Copy size={13} />
+                                    <span>WhatsApp</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAbonoCliente(c);
+                                      setAbonoMonto(String(saldoActual));
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-bold"
+                                  >
+                                    <HandCoins size={14} />
+                                    <span>Registrar abono</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="text-xs text-slate-400 mr-1">Al día</span>
+                              )}
+                              {onDeleteCliente && (
+                                <button
+                                  type="button"
+                                  data-testid={`btn-eliminar-cliente-${c.id}`}
+                                  onClick={() => setClienteAEliminar(c)}
+                                  aria-label={`Eliminar ${c.nombre}`}
+                                  title="Eliminar cliente"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] hover:bg-[#FEE4E2] text-[#B42318] text-xs font-semibold transition-colors"
+                                >
+                                  <Trash2 size={13} />
+                                  <span>Eliminar</span>
+                                </button>
+                              )}
                             </div>
-                          ) : (
-                            <span className="text-xs text-slate-400">Al día</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -780,6 +819,102 @@ export function ClientesProveedoresView({
           </form>
         </div>
       )}
+
+      {/* Modal: Confirmación segura para eliminar cliente */}
+      {clienteAEliminar && (() => {
+        const saldoCliente = Math.max(0, Math.round(parseSafeNumber(clienteAEliminar.saldoFiado)));
+        return (
+          <div
+            data-testid="modal-confirmar-eliminar-cliente"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="eliminar-cliente-title"
+            className="fixed inset-0 z-50 bg-[#0A2540]/60 flex items-center justify-center p-4"
+          >
+            <div className="bg-white rounded-2xl border border-[#FECDCA] shadow-2xl w-[95vw] max-w-md overflow-hidden">
+              <div className="px-5 py-4 bg-[#FEF3F2] border-b border-[#FECDCA] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[#B42318]">
+                  <Trash2 size={20} className="shrink-0" />
+                  <h3 id="eliminar-cliente-title" className="text-base font-bold">
+                    Eliminar cliente
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setClienteAEliminar(null)}
+                  aria-label="Cerrar confirmación"
+                  className="p-1.5 rounded-lg hover:bg-[#FEE4E2] text-[#B42318]"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-sm text-[#0A2540] font-medium leading-relaxed">
+                  ¿Seguro que deseas eliminar a <strong>{clienteAEliminar.nombre}</strong>? Esta acción no borra el historial de ventas, pero el cliente dejará de aparecer en la lista.
+                </p>
+
+                <div className="rounded-xl bg-[#F7F9FC] border border-slate-200 p-3.5 space-y-1.5 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 font-semibold">Cliente</span>
+                    <span className="font-bold text-[#0A2540] text-right">
+                      {clienteAEliminar.nombre}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 font-semibold">Documento / NIT</span>
+                    <span className="font-mono font-bold text-[#0A2540]">
+                      {clienteAEliminar.documento || 'Sin documento'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 font-semibold">Saldo fiado actual</span>
+                    <span
+                      className={`font-extrabold tabular-nums ${
+                        saldoCliente > 0 ? 'text-[#B42318]' : 'text-[#027A48]'
+                      }`}
+                    >
+                      {formatCOP(saldoCliente)}
+                    </span>
+                  </div>
+                </div>
+
+                {saldoCliente > 0 && (
+                  <div
+                    data-testid="alerta-saldo-cliente-eliminar"
+                    role="alert"
+                    className="rounded-xl bg-[#FFFAEB] border border-[#FEDF89] px-3.5 py-3 flex items-start gap-2.5 text-[#B54708] text-sm font-semibold leading-snug"
+                  >
+                    <AlertTriangle size={18} className="shrink-0 mt-0.5 text-[#B42318]" />
+                    <span>
+                      Este cliente aún tiene un saldo fiado de {formatCOP(saldoCliente)}. Si lo eliminas, se perderá el registro de su deuda.
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClienteAEliminar(null)}
+                  className="min-h-[38px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-sm font-semibold text-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-confirmar-eliminar-cliente"
+                  onClick={handleConfirmDeleteCliente}
+                  className="min-h-[38px] px-4 py-2 rounded-lg bg-[#D92D20] hover:bg-[#B42318] text-white text-sm font-bold inline-flex items-center gap-1.5"
+                >
+                  <Trash2 size={15} />
+                  <span>Sí, eliminar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

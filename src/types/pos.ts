@@ -133,6 +133,9 @@ export interface ProductoInterno {
   componentesCombo?: ComboComponente[];
   favorito?: boolean;
   fechaVencimiento?: string; // YYYY-MM-DD
+  ubicacion?: string; // Ej: Pasillo 2 · Estante A, Vitrina 1, Bodega
+  zona?: string; // Alias retrocompatible
+  estante?: string; // Alias retrocompatible
 }
 
 export interface CarritoItem {

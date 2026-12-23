@@ -31,6 +31,8 @@ import {
   getDaysSinceBackup,
   getDormantProducts,
   getExpirationStatus,
+  getInventoryAlerts,
+  getProductoUbicacion,
   getQuickDateRangeBounds,
   groupVentasByLocalDay,
   isFreeSaleItem,
@@ -1401,6 +1403,73 @@ test('calculateBoxUnitCost and calculateProductProfitability match 67744 / 24 ex
   );
 });
 
+test('getProductoUbicacion resolves ubicacion, zona+estante, or empty fallback', () => {
+  assert.equal(getProductoUbicacion({ ubicacion: ' Nevera 1 ', zona: 'A', estante: '2' }), 'Nevera 1');
+  assert.equal(getProductoUbicacion({ zona: 'Pasillo A', estante: 'Estante 3' }), 'Pasillo A · Estante 3');
+  assert.equal(getProductoUbicacion({ zona: 'Vitrina 2' }), 'Vitrina 2');
+  assert.equal(getProductoUbicacion({ estante: 'Góndola 1' }), 'Góndola 1');
+  assert.equal(getProductoUbicacion({}), '');
+  assert.equal(getProductoUbicacion(null), '');
+});
 
+test('getInventoryAlerts detects duplicates by barcode, SKU, and normalized name, separates agotados vs bajoStock, and flags sinUbicacion', () => {
+  const makeProd = (overrides: Partial<ProductoInterno>): ProductoInterno => ({
+    id: 'p-base',
+    codigoBarras: '',
+    sku: 'SKU-BASE',
+    nombre: 'Base',
+    categoria: 'Miscelánea',
+    proveedorId: 'prov-1',
+    unidadCompra: 'Unidad',
+    unidadVenta: 'Unidad',
+    factorConversion: 1,
+    costoUnitarioConIva: 1000,
+    precioVentaFinal: 2000,
+    stockActual: 10,
+    stockMinimo: 2,
+    activo: true,
+    updatedAt: '2026-12-23T09:00:00.000Z',
+    ...overrides,
+  });
 
+  const catalog: ProductoInterno[] = [
+    // Duplicados por nombre normalizado ("Chococono 90g")
+    makeProd({ id: 'ch-1', sku: 'CH-1', nombre: 'Chococono 90g', stockActual: 5, ubicacion: 'Nevera 1' }),
+    makeProd({ id: 'ch-2', sku: 'CH-2', nombre: '  chococóno   90g ', stockActual: 0, ubicacion: '' }),
+    // Duplicados por código de barras
+    makeProd({ id: 'bc-1', sku: 'LAP-1', codigoBarras: '7708991573161', nombre: 'Lápiz Rojo', stockActual: 2, stockMinimo: 5, ubicacion: 'Vitrina 1' }),
+    makeProd({ id: 'bc-2', sku: 'LAP-2', codigoBarras: '7708991573161', nombre: 'Lápiz HB', stockActual: 8, stockMinimo: 2, zona: 'Pasillo A', estante: '2' }),
+    // Duplicados por SKU
+    makeProd({ id: 'sk-1', sku: 'MAR-9', nombre: 'Marcador Azul', stockActual: 10, ubicacion: 'Estante 4' }),
+    makeProd({ id: 'sk-2', sku: ' mar-9 ', nombre: 'Marcador Negro', stockActual: 10, ubicacion: 'Estante 4' }),
+    // Servicio (excluido de agotados/bajoStock/sinUbicacion)
+    makeProd({ id: 'srv-1', sku: 'SRV-1', nombre: 'Fotocopia', esServicio: true, stockActual: 0, stockMinimo: 0, ubicacion: '' }),
+    // Inactivo (excluido)
+    makeProd({ id: 'off-1', sku: 'CH-1', nombre: 'Chococono 90g', activo: false, stockActual: 0 }),
+  ];
 
+  const report = getInventoryAlerts(catalog);
+  assert.equal(report.duplicados.length, 3);
+  assert.equal(report.duplicadosIds.length, 6);
+
+  const chocoGroup = report.duplicados.find((g) => g.items.some((i) => i.id === 'ch-1'));
+  assert.ok(chocoGroup);
+  assert.deepEqual(chocoGroup.motivos, ['nombre']);
+  assert.equal(chocoGroup.items.length, 2);
+
+  const bcGroup = report.duplicados.find((g) => g.items.some((i) => i.id === 'bc-1'));
+  assert.ok(bcGroup);
+  assert.deepEqual(bcGroup.motivos, ['codigoBarras']);
+
+  const skuGroup = report.duplicados.find((g) => g.items.some((i) => i.id === 'sk-1'));
+  assert.ok(skuGroup);
+  assert.deepEqual(skuGroup.motivos, ['sku']);
+
+  // Agotado solo ch-2 (stock 0, no servicio, no inactivo)
+  assert.deepEqual(report.agotados.map((p) => p.id), ['ch-2']);
+  // Bajo stock solo bc-1 (0 < 2 <= 5)
+  assert.deepEqual(report.bajoStock.map((p) => p.id), ['bc-1']);
+  // Sin ubicación solo ch-2 (srv-1 es servicio, bc-2 tiene zona+estante)
+  assert.deepEqual(report.sinUbicacion.map((p) => p.id), ['ch-2']);
+  assert.equal(report.totalAlertas, 6);
+});

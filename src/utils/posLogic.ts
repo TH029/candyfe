@@ -1485,6 +1485,172 @@ export function calculateCapitalInmovilizado(productos: ProductoInterno[]): numb
 }
 
 /**
+ * Resuelve la ubicación física del producto leyendo `ubicacion`, `zona` o `estante`.
+ * Devuelve cadena vacía si no tiene ubicación asignada.
+ */
+export function getProductoUbicacion(
+  p: Pick<ProductoInterno, 'ubicacion' | 'zona' | 'estante'> | null | undefined
+): string {
+  if (!p) return '';
+  const direct = typeof p.ubicacion === 'string' ? p.ubicacion.trim() : '';
+  if (direct) return direct;
+  const zona = typeof p.zona === 'string' ? p.zona.trim() : '';
+  const estante = typeof p.estante === 'string' ? p.estante.trim() : '';
+  if (zona && estante) return `${zona} · ${estante}`;
+  return zona || estante;
+}
+
+function normalizeAlertKey(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+export interface DuplicateProductGroup {
+  key: string;
+  label: string;
+  motivos: Array<'codigoBarras' | 'sku' | 'nombre'>;
+  items: ProductoInterno[];
+}
+
+export interface InventoryAlertsReport {
+  duplicados: DuplicateProductGroup[];
+  duplicadosIds: string[];
+  agotados: ProductoInterno[];
+  bajoStock: ProductoInterno[];
+  sinUbicacion: ProductoInterno[];
+  totalAlertas: number;
+}
+
+/**
+ * Detecta en tiempo real productos repetidos (por código de barras, SKU o nombre normalizado),
+ * agotados (stock <= 0), con stock bajo (0 < stock <= stockMinimo) y sin ubicación física asignada.
+ */
+export function getInventoryAlerts(productos: ProductoInterno[]): InventoryAlertsReport {
+  const activos = productos.filter((p) => p && p.activo !== false);
+
+  // Union-Find por índice para fusionar duplicados que coincidan por código, SKU o nombre
+  const n = activos.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (parent[c] !== r) {
+      const next = parent[c];
+      parent[c] = r;
+      c = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const byBarcode = new Map<string, number>();
+  const bySku = new Map<string, number>();
+  const byName = new Map<string, number>();
+
+  for (let i = 0; i < n; i++) {
+    const p = activos[i];
+    const bc = normalizeAlertKey(p.codigoBarras);
+    if (bc) {
+      const prev = byBarcode.get(bc);
+      if (prev !== undefined) union(prev, i);
+      else byBarcode.set(bc, i);
+    }
+    const sku = normalizeAlertKey(p.sku);
+    if (sku) {
+      const prev = bySku.get(sku);
+      if (prev !== undefined) union(prev, i);
+      else bySku.set(sku, i);
+    }
+    const name = normalizeAlertKey(p.nombre);
+    if (name) {
+      const prev = byName.get(name);
+      if (prev !== undefined) union(prev, i);
+      else byName.set(name, i);
+    }
+  }
+
+  const groupsMap = new Map<number, ProductoInterno[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    const list = groupsMap.get(root);
+    if (list) list.push(activos[i]);
+    else groupsMap.set(root, [activos[i]]);
+  }
+
+  const duplicados: DuplicateProductGroup[] = [];
+  const duplicadosIds: string[] = [];
+
+  for (const items of groupsMap.values()) {
+    if (items.length < 2) continue;
+
+    const bcCounts = new Map<string, number>();
+    const skuCounts = new Map<string, number>();
+    const nameCounts = new Map<string, number>();
+    for (const it of items) {
+      const bc = normalizeAlertKey(it.codigoBarras);
+      if (bc) bcCounts.set(bc, (bcCounts.get(bc) || 0) + 1);
+      const sku = normalizeAlertKey(it.sku);
+      if (sku) skuCounts.set(sku, (skuCounts.get(sku) || 0) + 1);
+      const name = normalizeAlertKey(it.nombre);
+      if (name) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    }
+
+    const motivos: Array<'codigoBarras' | 'sku' | 'nombre'> = [];
+    if (Array.from(bcCounts.values()).some((c) => c >= 2)) motivos.push('codigoBarras');
+    if (Array.from(skuCounts.values()).some((c) => c >= 2)) motivos.push('sku');
+    if (Array.from(nameCounts.values()).some((c) => c >= 2)) motivos.push('nombre');
+
+    const first = items[0];
+    duplicados.push({
+      key: items.map((i) => i.id).sort().join('|'),
+      label: first.nombre,
+      motivos,
+      items,
+    });
+    for (const it of items) duplicadosIds.push(it.id);
+  }
+
+  const agotados: ProductoInterno[] = [];
+  const bajoStock: ProductoInterno[] = [];
+  const sinUbicacion: ProductoInterno[] = [];
+
+  for (const p of activos) {
+    if (p.esServicio || p.esCombo) continue;
+    const stock = parseSafeNumber(p.stockActual);
+    const min = parseSafeNumber(p.stockMinimo);
+
+    if (stock <= 0) {
+      agotados.push(p);
+    } else if (min > 0 && stock <= min) {
+      bajoStock.push(p);
+    }
+
+    if (!getProductoUbicacion(p)) {
+      sinUbicacion.push(p);
+    }
+  }
+
+  return {
+    duplicados,
+    duplicadosIds,
+    agotados,
+    bajoStock,
+    sinUbicacion,
+    totalAlertas: duplicados.length + agotados.length + bajoStock.length + sinUbicacion.length,
+  };
+}
+
+/**
  * Encuentra artículos físicos sin ventas en los últimos N días (60 o 90).
  */
 export function getDormantProducts(params: {

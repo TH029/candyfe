@@ -903,6 +903,32 @@ export default function App() {
     notify('success', `${prod.esServicio ? 'Servicio' : 'Artículo'} "${prod.nombre}" guardado.`);
   };
 
+  const handleDeleteProducto = (productId: string) => {
+    const target = productos.find((p) => p.id === productId);
+    if (!target) return;
+
+    setProductos((prev) => prev.filter((p) => p.id !== productId));
+    setCarrito((prev) => prev.filter((item) => item.productId !== productId));
+
+    if (target.imagenId) {
+      const oldImgId = target.imagenId;
+      deleteProductoFoto(oldImgId);
+      setProductoFotos((prev) => {
+        if (!(oldImgId in prev)) return prev;
+        const next = { ...prev };
+        delete next[oldImgId];
+        return next;
+      });
+    }
+
+    logAudit(
+      'Inventario',
+      'Artículo eliminado',
+      `${target.sku || 'Sin SKU'} · ${target.nombre} · Stock: ${parseSafeNumber(target.stockActual)}`
+    );
+    notify('success', `${target.esServicio ? 'Servicio' : 'Artículo'} "${target.nombre}" eliminado.`);
+  };
+
   const handleRegistrarCompra = (compra: CompraProveedor, nuevoCostoPromedio: number) => {
     setCompras((prev) => [compra, ...prev]);
     setProductos((prev) =>
@@ -1292,6 +1318,23 @@ export default function App() {
     );
     logAudit('Fiado', 'Cupo fiado actualizado', `Cliente ${clienteId} → ${formatCOP(limite)}`);
     notify('success', 'Cupo máximo de fiado actualizado.');
+  };
+  const handleDeleteCliente = (clienteId: string) => {
+    const target = clientes.find((c) => c.id === clienteId);
+    if (!target) return;
+    const saldo = Math.max(0, Math.round(parseSafeNumber(target.saldoFiado)));
+    setClientes((prev) => prev.filter((c) => c.id !== clienteId));
+    logAudit(
+      'Fiado',
+      'Cliente eliminado',
+      `${target.nombre} · Doc: ${target.documento || 'Sin doc.'} · Saldo fiado: ${formatCOP(saldo)}`
+    );
+    notify(
+      'success',
+      saldo > 0
+        ? `Cliente "${target.nombre}" eliminado (saldo pendiente registrado: ${formatCOP(saldo)}).`
+        : `Cliente "${target.nombre}" eliminado.`
+    );
   };
   const handleSaveProveedor = (prov: Proveedor) => {
     setProveedores((prev) => [prov, ...prev]);
@@ -1875,6 +1918,7 @@ export default function App() {
               allowedPinHashes={ownerAndMenuPinHashes}
               atendidoPor={currentUser.nombre}
               onSaveProducto={handleSaveProducto}
+              onDeleteProducto={handleDeleteProducto}
               onRegistrarCompra={handleRegistrarCompra}
               onAddMerma={handleAddMerma}
               onBatchImportCsv={handleBatchImportCsv}
@@ -1921,6 +1965,7 @@ export default function App() {
               allowedPinHashes={ownerAndMenuPinHashes}
               onSaveCliente={handleSaveCliente}
               onUpdateClienteLimite={handleUpdateClienteLimite}
+              onDeleteCliente={handleDeleteCliente}
               onSaveProveedor={handleSaveProveedor}
               onRegistrarAbono={handleRegistrarAbono}
               onDeleteAbono={handleDeleteAbono}
