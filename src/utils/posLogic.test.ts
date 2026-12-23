@@ -6,12 +6,16 @@ import {
   buildMonthlyCsv,
   buildRotationSummary,
   calculateArqueoTotal,
+  calculateBoxUnitCost,
+  calculateCapitalInmovilizado,
   calculateCashChange,
   calculateCashCloseSummary,
   calculateCopyJobTotal,
   calculateDiscountAndRounding,
+  calculateInventoryValuation,
   calculateLocalStorageUsage,
   calculateMonthlySummary,
+  calculateProductProfitability,
   calculatePurchaseConversion,
   calculateSaleTotals,
   calculateTimerCharge,
@@ -36,6 +40,7 @@ import {
   parseAndDiffInventoryCsv,
   parseCopyPageRanges,
   parseEditableUnitPrice,
+  parseSafeNumber,
   resolveVolumeUnitPrice,
   restoreFiadoSaldoAfterAbonoDelete,
   summarizeRotationTotals,
@@ -1069,5 +1074,333 @@ test('buildRotationSummary supports hoy by local calendar date and summarizeRota
   const weekEntries = buildRotationSummary({ ventas, productos, periodo: '7d', nowMs });
   assert.equal(weekEntries.find((e) => e.productId === 'p-cuad')?.unidades, 7);
 });
+
+test('calculateCapitalInmovilizado computes live stock*cost safely with legacy and dirty values', () => {
+  const base: ProductoInterno[] = [
+    {
+      id: 'p-lapiz',
+      codigoBarras: '7708991573161',
+      sku: 'LAP-1',
+      nombre: 'Lápiz HB',
+      categoria: 'Escritura y Marcadores',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Caja',
+      unidadVenta: 'Unidad',
+      factorConversion: 12,
+      costoUnitarioConIva: 1000,
+      precioVentaFinal: 2000,
+      stockActual: 10,
+      stockMinimo: 2,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    // Servicio (debe excluirse)
+    {
+      id: 's-copia',
+      codigoBarras: '',
+      sku: 'IMP-1',
+      nombre: 'Copia',
+      categoria: 'Impresión y Copias',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Servicio',
+      unidadVenta: 'Hoja',
+      factorConversion: 1,
+      costoUnitarioConIva: 500,
+      precioVentaFinal: 1000,
+      stockActual: 50,
+      stockMinimo: 0,
+      esServicio: true,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    // Combo (debe excluirse)
+    {
+      id: 'c-kit',
+      codigoBarras: '',
+      sku: 'KIT-1',
+      nombre: 'Kit escolar',
+      categoria: 'Arte y Escolar',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Combo',
+      unidadVenta: 'Kit',
+      factorConversion: 1,
+      costoUnitarioConIva: 15000,
+      precioVentaFinal: 20000,
+      stockActual: 5,
+      stockMinimo: 0,
+      esCombo: true,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    // Inactivo explícito (debe excluirse)
+    {
+      id: 'p-off',
+      codigoBarras: '',
+      sku: 'OFF-1',
+      nombre: 'Descontinuado',
+      categoria: 'Miscelánea',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 5000,
+      precioVentaFinal: 8000,
+      stockActual: 10,
+      stockMinimo: 0,
+      activo: false,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    // Legacy: costo undefined y stock string vacío (no debe envenenar con NaN)
+    {
+      id: 'p-dirty',
+      codigoBarras: '',
+      sku: 'DIRTY-1',
+      nombre: 'Legacy sin costo',
+      categoria: 'Miscelánea',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: undefined as unknown as number,
+      precioVentaFinal: 1000,
+      stockActual: '' as unknown as number,
+      stockMinimo: 0,
+      activo: true,
+      updatedAt: '',
+    },
+    // Legacy: activo undefined y valores numéricos guardados como string
+    {
+      id: 'p-str',
+      codigoBarras: '',
+      sku: 'STR-1',
+      nombre: 'Legacy string',
+      categoria: 'Miscelánea',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: '1500' as unknown as number,
+      precioVentaFinal: 2500,
+      stockActual: '4' as unknown as number,
+      stockMinimo: 0,
+      activo: undefined as unknown as boolean,
+      updatedAt: '',
+    },
+  ];
+
+  // Lápiz (10 * 1000 = 10000) + Legacy string (4 * 1500 = 6000) = 16000
+  assert.equal(calculateCapitalInmovilizado(base), 16000);
+
+  // Simular edición de costo/stock del lápiz (1200 * 15 = 18000) => 24000
+  const edited = base.map((p) =>
+    p.id === 'p-lapiz' ? { ...p, costoUnitarioConIva: 1200, stockActual: 15 } : p
+  );
+  assert.equal(calculateCapitalInmovilizado(edited), 24000);
+
+  // Simular venta de 5 lápices (10 * 1200 = 12000) => 18000
+  const afterSale = edited.map((p) =>
+    p.id === 'p-lapiz' ? { ...p, stockActual: 10 } : p
+  );
+  assert.equal(calculateCapitalInmovilizado(afterSale), 18000);
+
+  // Normalización con comas, puntos de miles, $, vacío, null y undefined
+  assert.equal(parseSafeNumber('1.000'), 1000);
+  assert.equal(parseSafeNumber('12.500'), 12500);
+  assert.equal(parseSafeNumber('$ 2.500'), 2500);
+  assert.equal(parseSafeNumber('1.234,50'), 1234.5);
+  assert.equal(parseSafeNumber('1,5'), 1.5);
+  assert.equal(parseSafeNumber('10.5'), 10.5);
+  assert.equal(parseSafeNumber(''), 0);
+  assert.equal(parseSafeNumber(null), 0);
+  assert.equal(parseSafeNumber(undefined), 0);
+  assert.equal(parseSafeNumber('abc'), 0);
+  assert.equal(parseSafeNumber(NaN), 0);
+
+  const formattedProduct: ProductoInterno[] = [
+    {
+      ...base[0],
+      costoUnitarioConIva: '$ 1.500' as unknown as number,
+      stockActual: '2,5' as unknown as number,
+    },
+  ];
+  assert.equal(calculateCapitalInmovilizado(formattedProduct), 3750);
+});
+
+test('calculateInventoryValuation keeps Capital inmovilizado at cost, tracks Valor en venta, and counts stocked items with zero cost', () => {
+  const catalog: ProductoInterno[] = [
+    {
+      id: 'p-costed',
+      codigoBarras: '7701',
+      sku: 'ART-1',
+      nombre: 'Cuaderno',
+      categoria: 'Cuadernos y Libros',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 1000,
+      precioVentaFinal: 2000,
+      stockActual: 5,
+      stockMinimo: 2,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    {
+      id: 'p-zero-cost',
+      codigoBarras: '7708991573161',
+      sku: 'ART-2',
+      nombre: 'Lápiz sin costo',
+      categoria: 'Escritura y Marcadores',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 0,
+      precioVentaFinal: 1500,
+      stockActual: 10,
+      stockMinimo: 2,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+    {
+      id: 'p-zero-stock',
+      codigoBarras: '',
+      sku: 'ART-3',
+      nombre: 'Sin stock y sin costo',
+      categoria: 'Miscelánea',
+      proveedorId: 'prov-1',
+      unidadCompra: 'Unidad',
+      unidadVenta: 'Unidad',
+      factorConversion: 1,
+      costoUnitarioConIva: 0,
+      precioVentaFinal: 500,
+      stockActual: 0,
+      stockMinimo: 0,
+      activo: true,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+  ];
+
+  // capital = 5 * 1000 = 5000; venta = 5 * 2000 + 10 * 1500 = 25000;
+  // margenBrutoPotencial = 20000; sinCostoConStock = 1 (ART-2); productosConAlerta = 1 (ART-2)
+  assert.deepEqual(calculateInventoryValuation(catalog), {
+    capitalInmovilizado: 5000,
+    valorVentaEstimado: 25000,
+    margenBrutoPotencial: 20000,
+    sinCostoConStock: 1,
+    productosConAlerta: 1,
+  });
+
+  // Editar solo Precio venta final único * del lápiz sin costo:
+  // Capital inmovilizado NO se altera; Valor en venta y Margen bruto potencial SÍ suben de inmediato.
+  const priceEdited = catalog.map((p) =>
+    p.id === 'p-zero-cost' ? { ...p, precioVentaFinal: 2000 } : p
+  );
+  assert.deepEqual(calculateInventoryValuation(priceEdited), {
+    capitalInmovilizado: 5000,
+    valorVentaEstimado: 30000,
+    margenBrutoPotencial: 25000,
+    sinCostoConStock: 1,
+    productosConAlerta: 1,
+  });
+
+  // Editar solo Stock actual del artículo con costo > 0:
+  // Capital inmovilizado, Valor en venta y Margen bruto potencial cambian de inmediato.
+  const stockEdited = priceEdited.map((p) =>
+    p.id === 'p-costed' ? { ...p, stockActual: 8 } : p
+  );
+  assert.deepEqual(calculateInventoryValuation(stockEdited), {
+    capitalInmovilizado: 8000,
+    valorVentaEstimado: 36000,
+    margenBrutoPotencial: 28000,
+    sinCostoConStock: 1,
+    productosConAlerta: 1,
+  });
+
+  // Agregar producto con stock > 0, costo > 0 pero precioVenta <= costo:
+  // Incrementa productosConAlerta sin incrementar sinCostoConStock.
+  const withLossItem: ProductoInterno[] = [
+    ...stockEdited,
+    {
+      ...catalog[0],
+      id: 'p-loss',
+      sku: 'ART-4',
+      costoUnitarioConIva: 1000,
+      precioVentaFinal: 900,
+      stockActual: 3,
+    },
+  ];
+  assert.deepEqual(calculateInventoryValuation(withLossItem), {
+    capitalInmovilizado: 11000,
+    valorVentaEstimado: 38700,
+    margenBrutoPotencial: 27700,
+    sinCostoConStock: 1,
+    productosConAlerta: 2,
+  });
+});
+
+test('calculateBoxUnitCost and calculateProductProfitability match 67744 / 24 example and flag break-even or loss', () => {
+  assert.deepEqual(calculateBoxUnitCost(67744, 24), {
+    costoUnitarioRedondeado: 2823,
+    costoUnitarioExacto: 2822.67,
+  });
+  assert.deepEqual(calculateBoxUnitCost(0, 24), {
+    costoUnitarioRedondeado: 0,
+    costoUnitarioExacto: 0,
+  });
+  assert.deepEqual(calculateBoxUnitCost(67744, 0), {
+    costoUnitarioRedondeado: 0,
+    costoUnitarioExacto: 0,
+  });
+
+  // Precio 4000 vs costo 2823 => ganancia +1177/und, margen s/venta 29.4%, s/costo 41.7%, caja x24 = +28248
+  assert.deepEqual(
+    calculateProductProfitability({
+      precioVentaFinal: 4000,
+      costoUnitarioConIva: 2823,
+      factorConversion: 24,
+    }),
+    {
+      gananciaUnitaria: 1177,
+      margenSobreVentaPct: 29.4,
+      margenSobreCostoPct: 41.7,
+      gananciaPorCaja: 28248,
+      factorUsado: 24,
+      estado: 'ok',
+    }
+  );
+
+  // Empate (precio == costo)
+  assert.equal(
+    calculateProductProfitability({
+      precioVentaFinal: 2823,
+      costoUnitarioConIva: 2823,
+      factorConversion: 24,
+    }).estado,
+    'empate'
+  );
+
+  // Pérdida (precio < costo)
+  const loss = calculateProductProfitability({
+    precioVentaFinal: 2500,
+    costoUnitarioConIva: 2823,
+    factorConversion: 24,
+  });
+  assert.equal(loss.estado, 'perdida');
+  assert.equal(loss.gananciaUnitaria, -323);
+  assert.equal(loss.gananciaPorCaja, -7752);
+
+  // Margen bajo (>0 y <15% sobre venta)
+  assert.equal(
+    calculateProductProfitability({
+      precioVentaFinal: 3000,
+      costoUnitarioConIva: 2823,
+      factorConversion: 24,
+    }).estado,
+    'bajo'
+  );
+});
+
+
 
 

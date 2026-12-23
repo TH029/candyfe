@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Info, X, XCircle } from 'lucide-react';
 import {
   AbonoFiado,
@@ -47,6 +47,7 @@ import {
   buildAccountingCsv,
   buildClosedYearArchive,
   buildFullBackupJson,
+  calculateCapitalInmovilizado,
   CandyfeFullBackup,
   expandStockDeltaItems,
   formatTicketNumber,
@@ -55,6 +56,7 @@ import {
   isFreeSaleItem,
   isSameLocalDate,
   isStockLow,
+  parseSafeNumber,
   restoreFiadoSaldoAfterAbonoDelete,
 } from './utils/posLogic';
 import { formatCOP } from './utils/formatters';
@@ -325,9 +327,67 @@ export default function App() {
     };
   }, []);
 
+  const lastInventorySyncAtRef = useRef<string>('');
+
   // Persist internal state in localStorage (safe try/catch)
   useEffect(() => { safeSetItem(KEYS.config, JSON.stringify(config)); }, [config]);
-  useEffect(() => { safeSetItem(KEYS.productos, JSON.stringify(productos)); }, [productos]);
+  useEffect(() => {
+    const serialized = JSON.stringify(productos);
+    safeSetItem(KEYS.productos, serialized);
+    const updatedAt = new Date().toISOString();
+    lastInventorySyncAtRef.current = updatedAt;
+
+    window.dispatchEvent(
+      new CustomEvent('candyfe:inventory-updated', {
+        detail: { updatedAt, totalProductos: productos.length },
+      })
+    );
+
+    if (window.candyfeElectron?.syncInventory) {
+      void window.candyfeElectron
+        .syncInventory({
+          updatedAt,
+          totalProductos: productos.length,
+          capitalInmovilizado: calculateCapitalInmovilizado(productos),
+        })
+        .catch(() => undefined);
+    }
+  }, [productos]);
+
+  // Refrescar estado vivo si otra ventana o IPC de Electron emite inventory:updated
+  useEffect(() => {
+    const reloadProductosFromStorage = () => {
+      const next = loadState<ProductoInterno[] | null>(KEYS.productos, null);
+      if (!Array.isArray(next)) return;
+      setProductos((prev) => {
+        try {
+          if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+        } catch {
+          // continuar con reemplazo
+        }
+        return next;
+      });
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === KEYS.productos) {
+        reloadProductosFromStorage();
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    const unsubscribeIpc = window.candyfeElectron?.onInventoryUpdated?.((detail) => {
+      if (detail?.updatedAt && detail.updatedAt === lastInventorySyncAtRef.current) {
+        return;
+      }
+      reloadProductosFromStorage();
+    });
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      unsubscribeIpc?.();
+    };
+  }, []);
   useEffect(() => { safeSetItem(KEYS.proveedores, JSON.stringify(proveedores)); }, [proveedores]);
   useEffect(() => { safeSetItem(KEYS.clientes, JSON.stringify(clientes)); }, [clientes]);
   useEffect(() => { safeSetItem(KEYS.ventas, JSON.stringify(ventas)); }, [ventas]);
@@ -523,10 +583,11 @@ export default function App() {
     return list.map((p) => {
       const qty = agg.get(p.id);
       if (!qty || p.esServicio) return p;
+      const currentStock = parseSafeNumber(p.stockActual);
       const nextStock =
         direction === 'subtract'
-          ? Math.max(0, Number((p.stockActual - qty).toFixed(2)))
-          : Math.max(0, Number(((Number(p.stockActual) || 0) + qty).toFixed(2)));
+          ? Math.max(0, Number((currentStock - qty).toFixed(2)))
+          : Math.max(0, Number((currentStock + qty).toFixed(2)));
       return { ...p, stockActual: nextStock, updatedAt: now };
     });
   };
@@ -755,8 +816,16 @@ export default function App() {
         p.id === compra.productoId
           ? {
               ...p,
-              stockActual: p.stockActual + compra.unidadesIngresadas,
-              costoUnitarioConIva: nuevoCostoPromedio,
+              stockActual: Math.max(
+                0,
+                Number(
+                  (
+                    parseSafeNumber(p.stockActual) +
+                    parseSafeNumber(compra.unidadesIngresadas)
+                  ).toFixed(2)
+                )
+              ),
+              costoUnitarioConIva: Math.max(0, Math.round(parseSafeNumber(nuevoCostoPromedio))),
               factorConversion: compra.factorConversion,
               updatedAt: new Date().toISOString(),
             }

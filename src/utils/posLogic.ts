@@ -296,6 +296,70 @@ export function calculateUnitMargin(
 }
 
 /**
+ * Calcula el costo unitario redondeado a COP (y exacto a 2 decimales) a partir
+ * del costo total de una compra por caja/paquete con IVA incluido y el factor de conversión.
+ */
+export function calculateBoxUnitCost(
+  costoTotalCompra: number,
+  factorConversion: number
+): {
+  costoUnitarioRedondeado: number;
+  costoUnitarioExacto: number;
+} {
+  const total = Math.max(0, parseSafeNumber(costoTotalCompra));
+  const factor = Math.max(0, Math.floor(parseSafeNumber(factorConversion)));
+  if (total <= 0 || factor <= 0) {
+    return { costoUnitarioRedondeado: 0, costoUnitarioExacto: 0 };
+  }
+  const exact = total / factor;
+  return {
+    costoUnitarioRedondeado: Math.round(exact),
+    costoUnitarioExacto: Number(exact.toFixed(2)),
+  };
+}
+
+/**
+ * Calcula ganancia unitaria en COP, margen sobre venta (%), margen sobre costo (%)
+ * y ganancia proyectada por caja/paquete según el factor de conversión.
+ */
+export function calculateProductProfitability(params: {
+  precioVentaFinal: number;
+  costoUnitarioConIva: number;
+  factorConversion: number;
+}): {
+  gananciaUnitaria: number;
+  margenSobreVentaPct: number;
+  margenSobreCostoPct: number;
+  gananciaPorCaja: number;
+  factorUsado: number;
+  estado: 'perdida' | 'empate' | 'bajo' | 'ok';
+} {
+  const precio = Math.max(0, Math.round(parseSafeNumber(params.precioVentaFinal)));
+  const costo = Math.max(0, Math.round(parseSafeNumber(params.costoUnitarioConIva)));
+  const factorUsado = Math.max(1, Math.floor(parseSafeNumber(params.factorConversion) || 1));
+  const gananciaUnitaria = precio - costo;
+  const margenSobreVentaPct =
+    precio > 0 ? Number(((gananciaUnitaria / precio) * 100).toFixed(1)) : 0;
+  const margenSobreCostoPct =
+    costo > 0 ? Number(((gananciaUnitaria / costo) * 100).toFixed(1)) : 0;
+  const gananciaPorCaja = Math.round(gananciaUnitaria * factorUsado);
+
+  let estado: 'perdida' | 'empate' | 'bajo' | 'ok' = 'ok';
+  if (gananciaUnitaria < 0) estado = 'perdida';
+  else if (gananciaUnitaria === 0) estado = 'empate';
+  else if (margenSobreVentaPct < 15) estado = 'bajo';
+
+  return {
+    gananciaUnitaria,
+    margenSobreVentaPct,
+    margenSobreCostoPct,
+    gananciaPorCaja,
+    factorUsado,
+    estado,
+  };
+}
+
+/**
  * Compara si una fecha ISO pertenece al día YYYY-MM-DD local indicado.
  */
 export function isSameLocalDate(isoDate: string, yyyyMmDd: string): boolean {
@@ -1307,6 +1371,117 @@ export function summarizeRotationTotals(entries: RotationEntry[]): RotationTotal
     totalIngresos,
     utilidadTotal: hasProfit ? utilidadTotal : null,
   };
+}
+
+/**
+ * Normaliza entradas numéricas (comas/puntos de miles/decimales, $, espacios,
+ * strings vacíos, null/undefined o NaN) devolviendo siempre un número finito seguro.
+ */
+export function parseSafeNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (value === null || value === undefined) return 0;
+  if (typeof value !== 'string') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  let cleaned = value.trim().replace(/[\s\u00A0$]/g, '');
+  if (!cleaned) return 0;
+
+  const hasComma = cleaned.includes(',');
+  const hasDot = cleaned.includes('.');
+
+  if (hasComma && hasDot) {
+    // Formato colombiano/europeo (1.234,56) vs US (1,234.56)
+    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+      cleaned = cleaned.replace(/\./g, '').replace(/,/g, '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    if (/^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/,/g, '.');
+    }
+  } else if (hasDot) {
+    // En COP "1.000" o "12.500" representa separador de miles, no decimal
+    if (/^-?\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+      cleaned = cleaned.replace(/\./g, '');
+    }
+  }
+
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export interface InventoryValuation {
+  /** Sumatoria de Stock actual * Costo unitario c/IVA (productos físicos activos con stock > 0 y costo > 0). */
+  capitalInmovilizado: number;
+  /** Sumatoria de Stock actual * Precio venta final único (productos físicos activos con stock > 0 y precio > 0). */
+  valorVentaEstimado: number;
+  /** Margen bruto potencial (Valor en venta - Capital inmovilizado). */
+  margenBrutoPotencial: number;
+  /** Cantidad de productos físicos activos con stock > 0 cuyo costo unitario c/IVA es 0 o vacío. */
+  sinCostoConStock: number;
+  /** Cantidad de productos físicos activos con stock > 0 y (costo <= 0 o precioVenta <= costo). */
+  productosConAlerta: number;
+}
+
+/**
+ * Calcula en tiempo real la valorización del inventario físico activo
+ * (no servicios ni combos), tolerando datos legados con activo indefinido
+ * o campos numéricos con comas, puntos, string vacío o null.
+ */
+export function calculateInventoryValuation(productos: ProductoInterno[]): InventoryValuation {
+  let capitalTotal = 0;
+  let ventaTotal = 0;
+  let sinCostoConStock = 0;
+  let productosConAlerta = 0;
+
+  for (const p of productos) {
+    if (!p || p.activo === false || p.esServicio || p.esCombo) continue;
+    const stock = parseSafeNumber(p.stockActual);
+    if (stock <= 0) continue;
+
+    const costo = parseSafeNumber(p.costoUnitarioConIva);
+    const precio = parseSafeNumber(p.precioVentaFinal);
+
+    if (costo > 0) {
+      capitalTotal += stock * costo;
+    } else {
+      sinCostoConStock += 1;
+    }
+
+    if (costo <= 0 || precio <= costo) {
+      productosConAlerta += 1;
+    }
+
+    if (precio > 0) {
+      ventaTotal += stock * precio;
+    }
+  }
+
+  const capitalInmovilizado = Math.round(capitalTotal);
+  const valorVentaEstimado = Math.round(ventaTotal);
+
+  return {
+    capitalInmovilizado,
+    valorVentaEstimado,
+    margenBrutoPotencial: valorVentaEstimado - capitalInmovilizado,
+    sinCostoConStock,
+    productosConAlerta,
+  };
+}
+
+/**
+ * Calcula en tiempo real el capital inmovilizado (sumatoria de stock * costo)
+ * para productos físicos activos (no servicios ni combos).
+ */
+export function calculateCapitalInmovilizado(productos: ProductoInterno[]): number {
+  return calculateInventoryValuation(productos).capitalInmovilizado;
 }
 
 /**

@@ -18,6 +18,22 @@ function getAutoBackupDir() {
   return dir;
 }
 
+const INVENTORY_META_FILENAME = 'candyfe-inventory-meta.json';
+
+async function writeFileAtomic(filePath, content) {
+  const tmpPath = `${filePath}.tmp`;
+  await fs.promises.writeFile(tmpPath, content, 'utf8');
+  await fs.promises.rename(tmpPath, filePath);
+}
+
+function broadcastInventoryUpdated(detail) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+      win.webContents.send('inventory:updated', detail);
+    }
+  }
+}
+
 ipcMain.handle('candyfe:save-auto-backup', async (_event, payload) => {
   try {
     const filename =
@@ -29,25 +45,68 @@ ipcMain.handle('candyfe:save-auto-backup', async (_event, payload) => {
 
     const dir = getAutoBackupDir();
     const fullPath = path.join(dir, filename);
-    fs.writeFileSync(fullPath, content, 'utf8');
+    await writeFileAtomic(fullPath, content);
 
     // Conservar solo los últimos 30 archivos que coincidan con el patrón propio
-    const files = fs
-      .readdirSync(dir)
+    const files = (await fs.promises.readdir(dir))
       .filter((f) => AUTO_BACKUP_PATTERN.test(f))
       .sort()
       .reverse();
     for (const old of files.slice(MAX_AUTO_BACKUPS)) {
       try {
-        fs.unlinkSync(path.join(dir, old));
+        await fs.promises.unlink(path.join(dir, old));
       } catch {
         // Ignorar si un archivo está en uso
       }
     }
 
+    broadcastInventoryUpdated({
+      source: 'backup',
+      updatedAt: new Date().toISOString(),
+      path: fullPath,
+    });
+
     return { ok: true, path: fullPath };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : 'No se pudo guardar el respaldo.' };
+  }
+});
+
+ipcMain.handle('inventory:sync', async (_event, payload) => {
+  try {
+    const updatedAt =
+      payload && typeof payload.updatedAt === 'string' && payload.updatedAt
+        ? payload.updatedAt
+        : new Date().toISOString();
+    const totalProductos = Number(payload && payload.totalProductos);
+    const capitalInmovilizado = Number(payload && payload.capitalInmovilizado);
+
+    const userDataDir = app.getPath('userData');
+    await fs.promises.mkdir(userDataDir, { recursive: true });
+    const metaPath = path.join(userDataDir, INVENTORY_META_FILENAME);
+
+    const record = {
+      updatedAt,
+      totalProductos: Number.isFinite(totalProductos) ? totalProductos : 0,
+      capitalInmovilizado: Number.isFinite(capitalInmovilizado) ? capitalInmovilizado : 0,
+    };
+
+    // Escritura atómica y esperada en userData (no altera el esquema de Local Storage)
+    await writeFileAtomic(metaPath, JSON.stringify(record));
+
+    broadcastInventoryUpdated({
+      source: 'inventory',
+      updatedAt: record.updatedAt,
+      totalProductos: record.totalProductos,
+      capitalInmovilizado: record.capitalInmovilizado,
+    });
+
+    return { ok: true, updatedAt: record.updatedAt, path: metaPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err && err.message ? err.message : 'No se pudo sincronizar el inventario.',
+    };
   }
 });
 

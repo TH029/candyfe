@@ -434,12 +434,26 @@ export interface PosToast {
   message: string;
 }
 
+export interface InventoryUpdatedEvent {
+  source?: string;
+  updatedAt?: string;
+  totalProductos?: number;
+  capitalInmovilizado?: number;
+  path?: string;
+}
+
 export interface CandyfeElectronApi {
   saveAutoBackup: (payload: {
     filename: string;
     content: string;
   }) => Promise<{ ok: boolean; path?: string; error?: string }>;
   openBackupFolder: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  syncInventory?: (payload: {
+    updatedAt: string;
+    totalProductos: number;
+    capitalInmovilizado: number;
+  }) => Promise<{ ok: boolean; updatedAt?: string; path?: string; error?: string }>;
+  onInventoryUpdated?: (callback: (detail: InventoryUpdatedEvent) => void) => () => void;
   isElectron?: boolean;
 }
 

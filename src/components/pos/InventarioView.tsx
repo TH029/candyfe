@@ -39,6 +39,9 @@ import { formatCOP, formatDateTimeCO } from '../../utils/formatters';
 import { compressProductImage } from '../../utils/imageUtils';
 import {
   buildInventoryCsvTemplate,
+  calculateBoxUnitCost,
+  calculateInventoryValuation,
+  calculateProductProfitability,
   calculatePurchaseConversion,
   calculateUnitMargin,
   calculateWeightedAverageCost,
@@ -52,6 +55,7 @@ import {
   isSkuTaken,
   isStockLow,
   parseAndDiffInventoryCsv,
+  parseSafeNumber,
 } from '../../utils/posLogic';
 import { verifyPinAgainstHash } from '../../utils/pinSecurity';
 import { PrintTicketPortal } from './PrintTicketPortal';
@@ -132,6 +136,7 @@ export function InventarioView({
   const [pUnidadCompra, setPUnidadCompra] = useState('Caja');
   const [pUnidadVenta, setPUnidadVenta] = useState('Unidad');
   const [pFactor, setPFactor] = useState('12');
+  const [pCostoTotalCaja, setPCostoTotalCaja] = useState('');
   const [pCostoUnit, setPCostoUnit] = useState('0');
   const [pPrecioVenta, setPPrecioVenta] = useState('0');
   const [pStock, setPStock] = useState('0');
@@ -208,13 +213,7 @@ export function InventarioView({
     [productos, ventas]
   );
 
-  const capitalInmovilizado = useMemo(
-    () =>
-      productos
-        .filter((p) => p.activo && !p.esServicio && !p.esCombo)
-        .reduce((sum, p) => sum + Math.max(0, p.stockActual) * Math.max(0, p.costoUnitarioConIva), 0),
-    [productos]
-  );
+  const valuation = calculateInventoryValuation(productos);
 
   const filtered = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -248,7 +247,33 @@ export function InventarioView({
       )
     : conversionPreview.costoUnitarioConIva;
 
-  const liveMargin = calculateUnitMargin(Number(pPrecioVenta) || 0, Number(pCostoUnit) || 0);
+  const boxCostCalc = calculateBoxUnitCost(
+    parseSafeNumber(pCostoTotalCaja),
+    parseSafeNumber(pFactor)
+  );
+  const liveProfit = calculateProductProfitability({
+    precioVentaFinal: parseSafeNumber(pPrecioVenta),
+    costoUnitarioConIva: parseSafeNumber(pCostoUnit),
+    factorConversion: parseSafeNumber(pFactor),
+  });
+  const handleCostoTotalCajaChange = (raw: string) => {
+    setPCostoTotalCaja(raw);
+    const total = parseSafeNumber(raw);
+    const factor = Math.floor(parseSafeNumber(pFactor));
+    if (total > 0 && factor > 0) {
+      const calc = calculateBoxUnitCost(total, factor);
+      setPCostoUnit(String(calc.costoUnitarioRedondeado));
+    }
+  };
+  const handleFactorChange = (raw: string) => {
+    setPFactor(raw);
+    const total = parseSafeNumber(pCostoTotalCaja);
+    const factor = Math.floor(parseSafeNumber(raw));
+    if (total > 0 && factor > 0) {
+      const calc = calculateBoxUnitCost(total, factor);
+      setPCostoUnit(String(calc.costoUnitarioRedondeado));
+    }
+  };
 
   const openCompraForProduct = (prod?: ProductoInterno) => {
     const target = prod && !prod.esServicio && !prod.esCombo ? prod : productosFisicos[0];
@@ -329,9 +354,10 @@ export function InventarioView({
       setPUnidadCompra(prod.unidadCompra);
       setPUnidadVenta(prod.unidadVenta);
       setPFactor(String(prod.factorConversion));
-      setPCostoUnit(String(prod.costoUnitarioConIva));
-      setPPrecioVenta(String(prod.precioVentaFinal));
-      setPStock(String(prod.stockActual));
+      setPCostoTotalCaja('');
+      setPCostoUnit(String(parseSafeNumber(prod.costoUnitarioConIva)));
+      setPPrecioVenta(String(parseSafeNumber(prod.precioVentaFinal)));
+      setPStock(String(parseSafeNumber(prod.stockActual)));
       setPMinStock(String(prod.stockMinimo));
       setPEsServicio(Boolean(prod.esServicio));
       setPPrecioVariable(Boolean(prod.precioVariable));
@@ -351,6 +377,7 @@ export function InventarioView({
       setPUnidadCompra('Caja');
       setPUnidadVenta('Unidad');
       setPFactor('12');
+      setPCostoTotalCaja('');
       setPCostoUnit('0');
       setPPrecioVenta('0');
       setPStock('0');
@@ -426,7 +453,7 @@ export function InventarioView({
       );
       return;
     }
-    const precio = Math.round(Number(pPrecioVenta) || 0);
+    const precio = Math.round(parseSafeNumber(pPrecioVenta));
     if (precio <= 0) {
       onNotify('error', 'El precio de venta final debe ser mayor a 0.');
       return;
@@ -459,8 +486,8 @@ export function InventarioView({
         ? undefined
         : editingProd?.imagen;
 
-    const minMay = Math.floor(Number(pCantMinMay) || 0);
-    const precioMay = Math.round(Number(pPrecioMay) || 0);
+    const minMay = Math.floor(parseSafeNumber(pCantMinMay));
+    const precioMay = Math.round(parseSafeNumber(pPrecioMay));
 
     const prod: ProductoInterno = {
       id: prodId,
@@ -471,11 +498,11 @@ export function InventarioView({
       proveedorId: pProv,
       unidadCompra: pEsServicio ? 'Servicio' : pEsCombo ? 'Combo' : pUnidadCompra.trim() || 'Caja',
       unidadVenta: pUnidadVenta.trim() || (pEsServicio ? 'Servicio' : pEsCombo ? 'Kit' : 'Unidad'),
-      factorConversion: pEsServicio || pEsCombo ? 1 : Math.max(1, Math.floor(Number(pFactor) || 1)),
-      costoUnitarioConIva: Math.max(0, Math.round(Number(pCostoUnit) || 0)),
+      factorConversion: pEsServicio || pEsCombo ? 1 : Math.max(1, Math.floor(parseSafeNumber(pFactor) || 1)),
+      costoUnitarioConIva: Math.max(0, Math.round(parseSafeNumber(pCostoUnit))),
       precioVentaFinal: precio,
-      stockActual: pEsServicio || pEsCombo ? 0 : Math.max(0, Number(pStock) || 0),
-      stockMinimo: pEsServicio || pEsCombo ? 0 : Math.max(0, Number(pMinStock) || 0),
+      stockActual: pEsServicio || pEsCombo ? 0 : Math.max(0, parseSafeNumber(pStock)),
+      stockMinimo: pEsServicio || pEsCombo ? 0 : Math.max(0, parseSafeNumber(pMinStock)),
       esServicio: pEsServicio,
       precioVariable: pPrecioVariable,
       favorito: pFavorito,
@@ -672,14 +699,6 @@ export function InventarioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {canSeeCosts && (
-            <div className="px-3 py-1.5 rounded-lg bg-[#EAF1FF] border border-[#DCE6FA] text-right tabular-nums mr-1">
-              <p className="text-[10px] font-semibold text-slate-600">Capital inmovilizado</p>
-              <p className="text-sm font-extrabold text-[#1E5EFF]">
-                {formatCOP(capitalInmovilizado)}
-              </p>
-            </div>
-          )}
           <button
             type="button"
             onClick={() => openCompraForProduct()}
@@ -698,6 +717,76 @@ export function InventarioView({
           </button>
         </div>
       </div>
+
+      {canSeeCosts && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            <div
+              data-testid="kpi-capital-inmovilizado"
+              className="px-3.5 py-2.5 rounded-xl bg-[#EAF1FF] border border-[#DCE6FA] tabular-nums"
+            >
+              <p className="text-[11px] font-semibold text-slate-700">
+                Capital inmovilizado
+                {valuation.sinCostoConStock > 0 && (
+                  <span className="ml-1 font-bold text-[#B54708]">
+                    · {valuation.sinCostoConStock} sin costo
+                  </span>
+                )}
+              </p>
+              <p className="text-lg font-extrabold text-[#1E5EFF] leading-tight">
+                {formatCOP(valuation.capitalInmovilizado)}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                Costo real en stock (ítems con costo &gt; $ 0)
+              </p>
+            </div>
+
+            <div
+              data-testid="kpi-valor-venta"
+              className="px-3.5 py-2.5 rounded-xl bg-[#ECFDF3] border border-[#ABEFC6] tabular-nums"
+            >
+              <p className="text-[11px] font-semibold text-slate-700">Valor en venta</p>
+              <p className="text-lg font-extrabold text-[#027A48] leading-tight">
+                {formatCOP(valuation.valorVentaEstimado)}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                Ingreso bruto estimado si vendes todo (incluye ítems con costo $ 0)
+              </p>
+            </div>
+
+            {valuation.capitalInmovilizado > 0 && valuation.valorVentaEstimado > 0 && (
+              <div
+                data-testid="kpi-margen-bruto-potencial"
+                className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 flex flex-col justify-center tabular-nums md:col-span-2 lg:col-span-1"
+              >
+                <p
+                  className={`text-sm font-extrabold leading-snug ${
+                    valuation.margenBrutoPotencial < 0 ? 'text-[#B42318]' : 'text-[#0A2540]'
+                  }`}
+                >
+                  Margen bruto potencial: {formatCOP(valuation.margenBrutoPotencial)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Valor en venta − Capital inmovilizado
+                </p>
+              </div>
+            )}
+          </div>
+
+          {valuation.productosConAlerta > 0 && (
+            <div
+              data-testid="alerta-costo-margen-inventario"
+              role="alert"
+              className="px-3 py-2 rounded-lg bg-[#FFFAEB] border border-[#FEDF89] text-[#B54708] text-xs font-semibold flex items-center gap-2"
+            >
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>
+                Hay {valuation.productosConAlerta} producto(s) con costo $ 0 o margen negativo: el valor en venta puede verse inflado.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Herramientas rápidas */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -1615,88 +1704,168 @@ export function InventarioView({
               </div>
 
               {!pEsServicio && !pEsCombo && (
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Und. compra</label>
-                    <input
-                      type="text"
-                      value={pUnidadCompra}
-                      onChange={(e) => setPUnidadCompra(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300"
-                    />
+                <div className="p-2.5 rounded-xl bg-[#F7F9FC] border border-slate-200 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Und. compra</label>
+                      <input
+                        type="text"
+                        value={pUnidadCompra}
+                        onChange={(e) => setPUnidadCompra(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Und. venta</label>
+                      <input
+                        type="text"
+                        value={pUnidadVenta}
+                        onChange={(e) => setPUnidadVenta(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="prod-factor" className="block text-xs font-semibold text-slate-700 mb-1">Factor conv.</label>
+                      <input
+                        id="prod-factor"
+                        type="number"
+                        min={1}
+                        value={pFactor}
+                        onChange={(e) => handleFactorChange(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white tabular-nums"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Und. venta</label>
-                    <input
-                      type="text"
-                      value={pUnidadVenta}
-                      onChange={(e) => setPUnidadVenta(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Factor conv.</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={pFactor}
-                      onChange={(e) => setPFactor(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
-                    />
-                  </div>
+                  {canSeeCosts && (
+                    <div>
+                      <label
+                        htmlFor="prod-costo-caja"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Costo total compra c/IVA (Caja/Paquete){' '}
+                        <span className="font-normal text-slate-500">(opcional · calcula el costo unitario)</span>
+                      </label>
+                      <input
+                        id="prod-costo-caja"
+                        type="text"
+                        inputMode="decimal"
+                        value={pCostoTotalCaja}
+                        onChange={(e) => handleCostoTotalCajaChange(e.target.value)}
+                        placeholder="Ej: 67744 o 67.744"
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white tabular-nums"
+                      />
+                      {parseSafeNumber(pCostoTotalCaja) > 0 && Math.floor(parseSafeNumber(pFactor)) > 0 && (
+                        <p className="mt-1 text-[11px] font-medium text-slate-600 tabular-nums">
+                          {formatCOP(Math.round(parseSafeNumber(pCostoTotalCaja)))} ÷ {Math.floor(parseSafeNumber(pFactor))} ={' '}
+                          <span className="font-bold text-[#0A2540]">
+                            {boxCostCalc.costoUnitarioExacto.toLocaleString('es-CO', {
+                              minimumFractionDigits: 0,
+                              maximumFractionDigits: 2,
+                            })}
+                          </span>{' '}
+                          →{' '}
+                          <span className="font-bold text-[#1E5EFF]">
+                            {formatCOP(boxCostCalc.costoUnitarioRedondeado)} / und
+                          </span>
+                          {Math.round(parseSafeNumber(pCostoUnit)) !== boxCostCalc.costoUnitarioRedondeado && (
+                            <span className="ml-1.5 text-[#B54708] font-semibold">
+                              (editado manualmente)
+                            </span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
               <div className={`grid ${canSeeCosts ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
                 {canSeeCosts && (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label htmlFor="prod-costo" className="block text-xs font-semibold text-slate-700 mb-1">
                       Costo unitario c/IVA
                     </label>
                     <input
-                      type="number"
-                      min={0}
+                      id="prod-costo"
+                      type="text"
+                      inputMode="decimal"
                       disabled={pEsServicio}
                       value={pCostoUnit}
                       onChange={(e) => setPCostoUnit(e.target.value)}
+                      placeholder="Ej: 1000 o 1.000"
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                     />
                   </div>
                 )}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="prod-precio" className="block text-xs font-semibold text-slate-700 mb-1">
                     Precio venta final único *
                   </label>
                   <input
-                    type="number"
-                    min={1}
+                    id="prod-precio"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={pPrecioVenta}
                     onChange={(e) => setPPrecioVenta(e.target.value)}
+                    placeholder="Ej: 2000 o 2.000"
                     className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums font-bold"
                   />
                 </div>
               </div>
 
-              {/* Margen en vivo + alerta no bloqueante */}
-              {canSeeCosts && !pEsServicio && Number(pPrecioVenta) > 0 && Number(pCostoUnit) > 0 && (
+              {/* Ganancia y margen en vivo + alerta de pérdida */}
+              {canSeeCosts && !pEsServicio && parseSafeNumber(pPrecioVenta) > 0 && parseSafeNumber(pCostoUnit) > 0 && (
                 <div
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 border ${
-                    liveMargin.gananciaPesos < 0
+                  data-testid="live-profit-indicator"
+                  className={`rounded-lg px-3 py-2 text-xs border space-y-1 tabular-nums ${
+                    liveProfit.estado === 'perdida' || liveProfit.estado === 'empate'
                       ? 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
-                      : liveMargin.margenPorcentaje < 15
+                      : liveProfit.estado === 'bajo'
                         ? 'bg-[#FFFAEB] border-[#FEDF89] text-[#B54708]'
                         : 'bg-[#ECFDF3] border-[#ABEFC6] text-[#027A48]'
                   }`}
                 >
-                  <span>
-                    Margen estimado: {formatCOP(liveMargin.gananciaPesos)} ({liveMargin.margenPorcentaje}%)
-                  </span>
-                  {liveMargin.gananciaPesos < 0 ? (
-                    <span className="text-[11px] font-bold">¡Por debajo del costo!</span>
-                  ) : liveMargin.margenPorcentaje < 15 ? (
-                    <span className="text-[11px] font-bold">Margen bajo (&lt;15%)</span>
-                  ) : null}
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                    <span>
+                      Ganancia unitaria:{' '}
+                      {liveProfit.gananciaUnitaria > 0
+                        ? `+${formatCOP(liveProfit.gananciaUnitaria)}`
+                        : liveProfit.gananciaUnitaria < 0
+                          ? `-${formatCOP(Math.abs(liveProfit.gananciaUnitaria))}`
+                          : formatCOP(0)}{' '}
+                      por unidad
+                    </span>
+                    {liveProfit.estado === 'perdida' ? (
+                      <span className="text-[11px] font-extrabold">¡Pérdida! Venta menor al costo</span>
+                    ) : liveProfit.estado === 'empate' ? (
+                      <span className="text-[11px] font-extrabold">¡Pérdida potencial! Precio igual al costo</span>
+                    ) : liveProfit.estado === 'bajo' ? (
+                      <span className="text-[11px] font-bold">Margen bajo (&lt;15%)</span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] font-semibold opacity-95">
+                    <span>
+                      Margen s/venta: {liveProfit.margenSobreVentaPct.toLocaleString('es-CO')}%
+                      <span className="opacity-75"> · s/costo: {liveProfit.margenSobreCostoPct.toLocaleString('es-CO')}%</span>
+                    </span>
+                    {!pEsCombo && (
+                      <span>
+                        Ganancia por {(pUnidadCompra.trim() || 'caja').toLowerCase()} (×{liveProfit.factorUsado}):{' '}
+                        {liveProfit.gananciaPorCaja > 0
+                          ? `+${formatCOP(liveProfit.gananciaPorCaja)}`
+                          : liveProfit.gananciaPorCaja < 0
+                            ? `-${formatCOP(Math.abs(liveProfit.gananciaPorCaja))}`
+                            : formatCOP(0)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {canSeeCosts && !pEsServicio && !pEsCombo && parseSafeNumber(pCostoUnit) <= 0 && (
+                <div className="rounded-lg px-3 py-1.5 text-[11px] font-semibold bg-[#FFFAEB] border border-[#FEDF89] text-[#B54708]">
+                  Costo en $ 0: no suma a Capital inmovilizado (solo a Valor en venta).
                 </div>
               )}
 
@@ -1733,12 +1902,16 @@ export function InventarioView({
               {!pEsServicio && !pEsCombo && (
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Stock actual</label>
+                    <label htmlFor="prod-stock" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Stock actual
+                    </label>
                     <input
-                      type="number"
-                      min={0}
+                      id="prod-stock"
+                      type="text"
+                      inputMode="decimal"
                       value={pStock}
                       onChange={(e) => setPStock(e.target.value)}
+                      placeholder="Ej: 10 o 10,5"
                       className="w-full h-10 px-3 rounded-lg border border-slate-300 tabular-nums"
                     />
                   </div>
