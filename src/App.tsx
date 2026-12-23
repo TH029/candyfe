@@ -388,6 +388,100 @@ export default function App() {
       unsubscribeIpc?.();
     };
   }, []);
+
+  const latestFlushStateRef = useRef({
+    config,
+    productos,
+    proveedores,
+    clientes,
+    ventas,
+    compras,
+    gastos,
+    abonos,
+    cierres,
+    pedidos,
+    carrito,
+    retiros,
+    ingresosBase,
+    relevos,
+    cotizaciones,
+    encargos,
+    mermas,
+    auditoria,
+    carritosPausados,
+    notasMostrador,
+  });
+  latestFlushStateRef.current = {
+    config,
+    productos,
+    proveedores,
+    clientes,
+    ventas,
+    compras,
+    gastos,
+    abonos,
+    cierres,
+    pedidos,
+    carrito,
+    retiros,
+    ingresosBase,
+    relevos,
+    cotizaciones,
+    encargos,
+    mermas,
+    auditoria,
+    carritosPausados,
+    notasMostrador,
+  };
+
+  useEffect(() => {
+    const unsubscribeFlush = window.candyfeElectron?.onFlushBeforeClose?.(() => {
+      const s = latestFlushStateRef.current;
+      const flushAll = async () => {
+        try {
+          safeSetItem(KEYS.config, JSON.stringify(s.config));
+          safeSetItem(KEYS.productos, JSON.stringify(s.productos));
+          safeSetItem(KEYS.proveedores, JSON.stringify(s.proveedores));
+          safeSetItem(KEYS.clientes, JSON.stringify(s.clientes));
+          safeSetItem(KEYS.ventas, JSON.stringify(s.ventas));
+          safeSetItem(KEYS.compras, JSON.stringify(s.compras));
+          safeSetItem(KEYS.gastos, JSON.stringify(s.gastos));
+          safeSetItem(KEYS.abonos, JSON.stringify(s.abonos));
+          safeSetItem(KEYS.cierres, JSON.stringify(s.cierres));
+          safeSetItem(KEYS.pedidos, JSON.stringify(s.pedidos));
+          safeSetItem(KEYS.carrito, JSON.stringify(s.carrito));
+          safeSetItem(KEYS.retiros, JSON.stringify(s.retiros));
+          safeSetItem(KEYS.ingresosBase, JSON.stringify(s.ingresosBase));
+          safeSetItem(KEYS.relevos, JSON.stringify(s.relevos));
+          safeSetItem(KEYS.cotizaciones, JSON.stringify(s.cotizaciones));
+          safeSetItem(KEYS.encargos, JSON.stringify(s.encargos));
+          safeSetItem(KEYS.mermas, JSON.stringify(s.mermas));
+          safeSetItem(KEYS.auditoria, JSON.stringify(s.auditoria));
+          safeSetItem(KEYS.carritosPausados, JSON.stringify(s.carritosPausados));
+          safeSetItem(KEYS.notasMostrador, JSON.stringify(s.notasMostrador));
+
+          if (window.candyfeElectron?.syncInventory) {
+            const updatedAt = new Date().toISOString();
+            lastInventorySyncAtRef.current = updatedAt;
+            await window.candyfeElectron
+              .syncInventory({
+                updatedAt,
+                totalProductos: s.productos.length,
+                capitalInmovilizado: calculateCapitalInmovilizado(s.productos),
+              })
+              .catch(() => undefined);
+          }
+        } finally {
+          window.candyfeElectron?.notifyFlushDone?.();
+        }
+      };
+      void flushAll();
+    });
+
+    return () => {
+      unsubscribeFlush?.();
+    };
+  }, []);
   useEffect(() => { safeSetItem(KEYS.proveedores, JSON.stringify(proveedores)); }, [proveedores]);
   useEffect(() => { safeSetItem(KEYS.clientes, JSON.stringify(clientes)); }, [clientes]);
   useEffect(() => { safeSetItem(KEYS.ventas, JSON.stringify(ventas)); }, [ventas]);

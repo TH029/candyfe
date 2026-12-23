@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -90,6 +90,175 @@ interface InventarioViewProps {
   ) => void;
   onNotify: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
+
+interface InventarioRowProps {
+  producto: ProductoInterno;
+  productoFotos: Record<string, string>;
+  canSeeCosts: boolean;
+  comboStock: number | null;
+  dormantDays: number | null | undefined;
+  onOpenCompra: (prod: ProductoInterno) => void;
+  onEdit: (prod: ProductoInterno) => void;
+}
+
+const InventarioRow = React.memo(function InventarioRow({
+  producto: p,
+  productoFotos,
+  canSeeCosts,
+  comboStock,
+  dormantDays,
+  onOpenCompra,
+  onEdit,
+}: InventarioRowProps) {
+  const low = !p.esCombo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
+  const margin = calculateUnitMargin(p.precioVentaFinal, p.costoUnitarioConIva);
+  const exp = getExpirationStatus(p.fechaVencimiento);
+
+  return (
+    <tr className="hover:bg-slate-50/70">
+      <td className="py-2 px-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-[#F7F9FC]">
+            <ProductoAvatar
+              producto={p}
+              fotosMap={productoFotos}
+              variant="table"
+              muted={!p.esServicio && !p.esCombo && p.stockActual <= 0}
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center flex-wrap gap-1">
+              {p.favorito && (
+                <Star size={12} className="text-amber-500 fill-amber-400 shrink-0" />
+              )}
+              <p className="font-bold text-[#0A2540]">{p.nombre}</p>
+              {p.esServicio && (
+                <span className="px-1.5 py-0.5 rounded bg-[#EAF1FF] text-[#1E5EFF] text-[10px] font-bold">
+                  Servicio
+                </span>
+              )}
+              {p.esCombo && (
+                <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-bold inline-flex items-center gap-0.5">
+                  <Layers size={10} /> Combo
+                </span>
+              )}
+              {p.precioVariable && (
+                <span className="px-1.5 py-0.5 rounded bg-[#FFFAEB] text-[#B54708] text-[10px] font-bold">
+                  Precio var.
+                </span>
+              )}
+              {p.cantidadMinMayorista && p.precioMayorista && (
+                <span className="px-1.5 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[10px] font-bold">
+                  x{p.cantidadMinMayorista}+ {formatCOP(p.precioMayorista)}
+                </span>
+              )}
+              {exp.status !== 'none' && exp.status !== 'ok' && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                    exp.status === 'vencido'
+                      ? 'bg-[#FEF3F2] text-[#B42318]'
+                      : 'bg-[#FFFAEB] text-[#B54708]'
+                  }`}
+                >
+                  {exp.status === 'vencido' ? 'Vencido' : `Vence en ${exp.dias}d`}
+                </span>
+              )}
+              {dormantDays !== undefined && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                  {dormantDays === null ? 'Sin ventas' : `${dormantDays}d sin venta`}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 font-mono">
+              {p.sku || '—'}
+              {p.codigoBarras ? ` · ${p.codigoBarras}` : ''}
+            </p>
+          </div>
+        </div>
+      </td>
+      <td className="py-2 px-3 text-xs text-slate-700 whitespace-nowrap">
+        {p.esServicio ? (
+          <span className="text-slate-500 italic">No descuenta stock</span>
+        ) : p.esCombo ? (
+          <span className="text-purple-700 font-semibold">
+            {p.componentesCombo?.length || 0} componente(s)
+          </span>
+        ) : (
+          <>
+            1 {p.unidadCompra} ={' '}
+            <strong className="tabular-nums">{p.factorConversion}</strong>{' '}
+            {p.unidadVenta}(s)
+          </>
+        )}
+      </td>
+      {canSeeCosts && (
+        <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
+          {p.esServicio ? '—' : formatCOP(p.costoUnitarioConIva)}
+        </td>
+      )}
+      <td className="py-2 px-3 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
+        {formatCOP(p.precioVentaFinal)}
+        {p.precioVariable ? '*' : ''}
+      </td>
+      {canSeeCosts && (
+        <td
+          className={`py-2 px-3 text-right tabular-nums text-xs font-semibold whitespace-nowrap ${
+            margin.gananciaPesos < 0
+              ? 'text-[#B42318]'
+              : margin.margenPorcentaje < 15 && !p.esServicio
+                ? 'text-[#B54708]'
+                : 'text-[#027A48]'
+          }`}
+        >
+          {p.esServicio
+            ? '—'
+            : `${formatCOP(margin.gananciaPesos)} (${margin.margenPorcentaje}%)`}
+        </td>
+      )}
+      <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
+        {p.esServicio ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[11px] font-bold">
+            Servicio
+          </span>
+        ) : p.esCombo ? (
+          <span className="font-bold text-purple-700">{comboStock} kits</span>
+        ) : (
+          <>
+            <span
+              className={`font-bold ${
+                p.stockActual <= 0 || low ? 'text-[#B42318]' : 'text-[#0A2540]'
+              }`}
+            >
+              {p.stockActual}
+            </span>
+            <span className="text-xs text-slate-400"> / mín {p.stockMinimo}</span>
+          </>
+        )}
+      </td>
+      <td className="py-2 px-3 text-right whitespace-nowrap">
+        <div className="inline-flex items-center gap-1">
+          {!p.esServicio && !p.esCombo && (
+            <button
+              type="button"
+              onClick={() => onOpenCompra(p)}
+              className="px-2 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
+            >
+              + Ingresar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onEdit(p)}
+            aria-label={`Editar ${p.nombre}`}
+            className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
+          >
+            <Edit3 size={14} />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
 
 export function InventarioView({
   productos,
@@ -213,7 +382,17 @@ export function InventarioView({
     [productos, ventas]
   );
 
-  const valuation = calculateInventoryValuation(productos);
+  const valuation = useMemo(() => calculateInventoryValuation(productos), [productos]);
+
+  const comboStockMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of productos) {
+      if (p.esCombo) {
+        map.set(p.id, getComboAvailableStock(p, productos));
+      }
+    }
+    return map;
+  }, [productos]);
 
   const filtered = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -275,22 +454,25 @@ export function InventarioView({
     }
   };
 
-  const openCompraForProduct = (prod?: ProductoInterno) => {
-    const target = prod && !prod.esServicio && !prod.esCombo ? prod : productosFisicos[0];
-    if (!target) {
-      onNotify('warning', 'Crea primero un producto físico para registrar compras.');
-      return;
-    }
-    setCompraProdId(target.id);
-    setCompraProvId(target.proveedorId || proveedores[0]?.id || '');
-    setCompraRef('');
-    setCompraEmpaques('1');
-    setCompraFactor(String(target.factorConversion));
-    setCompraTotalConIva(String(Math.round(target.costoUnitarioConIva * target.factorConversion)));
-    setCompraOrigenPago('Transferencia / Externo');
-    setCompraObs('');
-    setCompraOpen(true);
-  };
+  const openCompraForProduct = useCallback(
+    (prod?: ProductoInterno) => {
+      const target = prod && !prod.esServicio && !prod.esCombo ? prod : productosFisicos[0];
+      if (!target) {
+        onNotify('warning', 'Crea primero un producto físico para registrar compras.');
+        return;
+      }
+      setCompraProdId(target.id);
+      setCompraProvId(target.proveedorId || proveedores[0]?.id || '');
+      setCompraRef('');
+      setCompraEmpaques('1');
+      setCompraFactor(String(target.factorConversion));
+      setCompraTotalConIva(String(Math.round(target.costoUnitarioConIva * target.factorConversion)));
+      setCompraOrigenPago('Transferencia / Externo');
+      setCompraObs('');
+      setCompraOpen(true);
+    },
+    [productosFisicos, proveedores, onNotify]
+  );
 
   const handleGuardarCompra = (e: React.FormEvent) => {
     e.preventDefault();
@@ -343,61 +525,64 @@ export function InventarioView({
     setCompraOpen(false);
   };
 
-  const openProdModal = (prod?: ProductoInterno) => {
-    if (prod) {
-      setEditingProd(prod);
-      setPNombre(prod.nombre);
-      setPSku(prod.sku);
-      setPBarcode(prod.codigoBarras);
-      setPCat(prod.categoria);
-      setPProv(prod.proveedorId);
-      setPUnidadCompra(prod.unidadCompra);
-      setPUnidadVenta(prod.unidadVenta);
-      setPFactor(String(prod.factorConversion));
-      setPCostoTotalCaja('');
-      setPCostoUnit(String(parseSafeNumber(prod.costoUnitarioConIva)));
-      setPPrecioVenta(String(parseSafeNumber(prod.precioVentaFinal)));
-      setPStock(String(parseSafeNumber(prod.stockActual)));
-      setPMinStock(String(prod.stockMinimo));
-      setPEsServicio(Boolean(prod.esServicio));
-      setPPrecioVariable(Boolean(prod.precioVariable));
-      setPFavorito(Boolean(prod.favorito));
-      setPCantMinMay(prod.cantidadMinMayorista ? String(prod.cantidadMinMayorista) : '');
-      setPPrecioMay(prod.precioMayorista ? String(prod.precioMayorista) : '');
-      setPFechaVenc(prod.fechaVencimiento || '');
-      setPEsCombo(Boolean(prod.esCombo));
-      setPComponentes(prod.componentesCombo ? [...prod.componentesCombo] : []);
-    } else {
-      setEditingProd(null);
-      setPNombre('');
-      setPSku('');
-      setPBarcode('');
-      setPCat('Escritura y Marcadores');
-      setPProv(proveedores[0]?.id || '');
-      setPUnidadCompra('Caja');
-      setPUnidadVenta('Unidad');
-      setPFactor('12');
-      setPCostoTotalCaja('');
-      setPCostoUnit('0');
-      setPPrecioVenta('0');
-      setPStock('0');
-      setPMinStock('6');
-      setPEsServicio(false);
-      setPPrecioVariable(false);
-      setPFavorito(false);
-      setPCantMinMay('');
-      setPPrecioMay('');
-      setPFechaVenc('');
-      setPEsCombo(false);
-      setPComponentes([]);
-    }
-    setComboAddId(productosFisicos[0]?.id || '');
-    setComboAddQty('1');
-    setPendingFoto({ type: 'keep' });
-    setIsProcessingFoto(false);
-    if (fotoInputRef.current) fotoInputRef.current.value = '';
-    setProdModalOpen(true);
-  };
+  const openProdModal = useCallback(
+    (prod?: ProductoInterno) => {
+      if (prod) {
+        setEditingProd(prod);
+        setPNombre(prod.nombre);
+        setPSku(prod.sku);
+        setPBarcode(prod.codigoBarras);
+        setPCat(prod.categoria);
+        setPProv(prod.proveedorId);
+        setPUnidadCompra(prod.unidadCompra);
+        setPUnidadVenta(prod.unidadVenta);
+        setPFactor(String(prod.factorConversion));
+        setPCostoTotalCaja('');
+        setPCostoUnit(String(parseSafeNumber(prod.costoUnitarioConIva)));
+        setPPrecioVenta(String(parseSafeNumber(prod.precioVentaFinal)));
+        setPStock(String(parseSafeNumber(prod.stockActual)));
+        setPMinStock(String(prod.stockMinimo));
+        setPEsServicio(Boolean(prod.esServicio));
+        setPPrecioVariable(Boolean(prod.precioVariable));
+        setPFavorito(Boolean(prod.favorito));
+        setPCantMinMay(prod.cantidadMinMayorista ? String(prod.cantidadMinMayorista) : '');
+        setPPrecioMay(prod.precioMayorista ? String(prod.precioMayorista) : '');
+        setPFechaVenc(prod.fechaVencimiento || '');
+        setPEsCombo(Boolean(prod.esCombo));
+        setPComponentes(prod.componentesCombo ? [...prod.componentesCombo] : []);
+      } else {
+        setEditingProd(null);
+        setPNombre('');
+        setPSku('');
+        setPBarcode('');
+        setPCat('Escritura y Marcadores');
+        setPProv(proveedores[0]?.id || '');
+        setPUnidadCompra('Caja');
+        setPUnidadVenta('Unidad');
+        setPFactor('12');
+        setPCostoTotalCaja('');
+        setPCostoUnit('0');
+        setPPrecioVenta('0');
+        setPStock('0');
+        setPMinStock('6');
+        setPEsServicio(false);
+        setPPrecioVariable(false);
+        setPFavorito(false);
+        setPCantMinMay('');
+        setPPrecioMay('');
+        setPFechaVenc('');
+        setPEsCombo(false);
+        setPComponentes([]);
+      }
+      setComboAddId(productosFisicos[0]?.id || '');
+      setComboAddQty('1');
+      setPendingFoto({ type: 'keep' });
+      setIsProcessingFoto(false);
+      if (fotoInputRef.current) fotoInputRef.current.value = '';
+      setProdModalOpen(true);
+    },
+    [productosFisicos, proveedores]
+  );
 
   const handleSelectFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -952,158 +1137,18 @@ export function InventarioView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filtered.map((p) => {
-                    const comboStock = p.esCombo ? getComboAvailableStock(p, productos) : null;
-                    const low = !p.esCombo && isStockLow(p.stockActual, p.stockMinimo, p.esServicio);
-                    const margin = calculateUnitMargin(p.precioVentaFinal, p.costoUnitarioConIva);
-                    const exp = getExpirationStatus(p.fechaVencimiento);
-                    const dormantDays = dormantMap.get(p.id);
-
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-[#F7F9FC]">
-                              <ProductoAvatar
-                                producto={p}
-                                fotosMap={productoFotos}
-                                variant="table"
-                                muted={!p.esServicio && !p.esCombo && p.stockActual <= 0}
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center flex-wrap gap-1">
-                                {p.favorito && (
-                                  <Star size={12} className="text-amber-500 fill-amber-400 shrink-0" />
-                                )}
-                                <p className="font-bold text-[#0A2540]">{p.nombre}</p>
-                                {p.esServicio && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#EAF1FF] text-[#1E5EFF] text-[10px] font-bold">
-                                    Servicio
-                                  </span>
-                                )}
-                                {p.esCombo && (
-                                  <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-bold inline-flex items-center gap-0.5">
-                                    <Layers size={10} /> Combo
-                                  </span>
-                                )}
-                                {p.precioVariable && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#FFFAEB] text-[#B54708] text-[10px] font-bold">
-                                    Precio var.
-                                  </span>
-                                )}
-                                {p.cantidadMinMayorista && p.precioMayorista && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[10px] font-bold">
-                                    x{p.cantidadMinMayorista}+ {formatCOP(p.precioMayorista)}
-                                  </span>
-                                )}
-                                {exp.status !== 'none' && exp.status !== 'ok' && (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                      exp.status === 'vencido'
-                                        ? 'bg-[#FEF3F2] text-[#B42318]'
-                                        : 'bg-[#FFFAEB] text-[#B54708]'
-                                    }`}
-                                  >
-                                    {exp.status === 'vencido' ? 'Vencido' : `Vence en ${exp.dias}d`}
-                                  </span>
-                                )}
-                                {dormantDays !== undefined && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                                    {dormantDays === null ? 'Sin ventas' : `${dormantDays}d sin venta`}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-slate-500 font-mono">
-                                {p.sku || '—'}
-                                {p.codigoBarras ? ` · ${p.codigoBarras}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-xs text-slate-700 whitespace-nowrap">
-                          {p.esServicio ? (
-                            <span className="text-slate-500 italic">No descuenta stock</span>
-                          ) : p.esCombo ? (
-                            <span className="text-purple-700 font-semibold">
-                              {p.componentesCombo?.length || 0} componente(s)
-                            </span>
-                          ) : (
-                            <>
-                              1 {p.unidadCompra} ={' '}
-                              <strong className="tabular-nums">{p.factorConversion}</strong>{' '}
-                              {p.unidadVenta}(s)
-                            </>
-                          )}
-                        </td>
-                        {canSeeCosts && (
-                          <td className="py-2 px-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                            {p.esServicio ? '—' : formatCOP(p.costoUnitarioConIva)}
-                          </td>
-                        )}
-                        <td className="py-2 px-3 text-right tabular-nums font-bold text-[#1E5EFF] whitespace-nowrap">
-                          {formatCOP(p.precioVentaFinal)}
-                          {p.precioVariable ? '*' : ''}
-                        </td>
-                        {canSeeCosts && (
-                          <td
-                            className={`py-2 px-3 text-right tabular-nums text-xs font-semibold whitespace-nowrap ${
-                              margin.gananciaPesos < 0
-                                ? 'text-[#B42318]'
-                                : margin.margenPorcentaje < 15 && !p.esServicio
-                                  ? 'text-[#B54708]'
-                                  : 'text-[#027A48]'
-                            }`}
-                          >
-                            {p.esServicio
-                              ? '—'
-                              : `${formatCOP(margin.gananciaPesos)} (${margin.margenPorcentaje}%)`}
-                          </td>
-                        )}
-                        <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
-                          {p.esServicio ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#ECFDF3] text-[#027A48] text-[11px] font-bold">
-                              Servicio
-                            </span>
-                          ) : p.esCombo ? (
-                            <span className="font-bold text-purple-700">{comboStock} kits</span>
-                          ) : (
-                            <>
-                              <span
-                                className={`font-bold ${
-                                  p.stockActual <= 0 || low ? 'text-[#B42318]' : 'text-[#0A2540]'
-                                }`}
-                              >
-                                {p.stockActual}
-                              </span>
-                              <span className="text-xs text-slate-400"> / mín {p.stockMinimo}</span>
-                            </>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            {!p.esServicio && !p.esCombo && (
-                              <button
-                                type="button"
-                                onClick={() => openCompraForProduct(p)}
-                                className="px-2 py-1 rounded-lg bg-[#EAF1FF] hover:bg-[#DCE6FA] text-[#1E5EFF] text-xs font-semibold"
-                              >
-                                + Ingresar
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => openProdModal(p)}
-                              aria-label={`Editar ${p.nombre}`}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
-                            >
-                              <Edit3 size={14} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {filtered.map((p) => (
+                    <InventarioRow
+                      key={p.id}
+                      producto={p}
+                      productoFotos={productoFotos}
+                      canSeeCosts={canSeeCosts}
+                      comboStock={p.esCombo ? (comboStockMap.get(p.id) ?? 0) : null}
+                      dormantDays={dormantMap.get(p.id)}
+                      onOpenCompra={openCompraForProduct}
+                      onEdit={openProdModal}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>

@@ -26,6 +26,59 @@ async function writeFileAtomic(filePath, content) {
   await fs.promises.rename(tmpPath, filePath);
 }
 
+const pendingWrites = new Set();
+
+function trackWrite(promise) {
+  pendingWrites.add(promise);
+  promise.finally(() => {
+    pendingWrites.delete(promise);
+  });
+  return promise;
+}
+
+async function waitForPendingWrites(timeoutMs = 2000) {
+  if (pendingWrites.size === 0) return;
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled(Array.from(pendingWrites)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function requestRendererFlush(win, timeoutMs = 1200) {
+  if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+    return;
+  }
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ipcMain.removeListener('app:flush-done', onDone);
+      resolve();
+    };
+    const onDone = (event) => {
+      if (!win.isDestroyed() && event.sender === win.webContents) {
+        done();
+      }
+    };
+    const timer = setTimeout(done, timeoutMs);
+    ipcMain.on('app:flush-done', onDone);
+    try {
+      win.webContents.send('app:flush-before-close');
+    } catch {
+      done();
+    }
+  });
+}
+
 function broadcastInventoryUpdated(detail) {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
@@ -35,7 +88,7 @@ function broadcastInventoryUpdated(detail) {
 }
 
 ipcMain.handle('candyfe:save-auto-backup', async (_event, payload) => {
-  try {
+  const work = (async () => {
     const filename =
       payload && typeof payload.filename === 'string' && AUTO_BACKUP_PATTERN.test(payload.filename)
         ? payload.filename
@@ -67,13 +120,17 @@ ipcMain.handle('candyfe:save-auto-backup', async (_event, payload) => {
     });
 
     return { ok: true, path: fullPath };
+  })();
+
+  try {
+    return await trackWrite(work);
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : 'No se pudo guardar el respaldo.' };
   }
 });
 
 ipcMain.handle('inventory:sync', async (_event, payload) => {
-  try {
+  const work = (async () => {
     const updatedAt =
       payload && typeof payload.updatedAt === 'string' && payload.updatedAt
         ? payload.updatedAt
@@ -102,6 +159,10 @@ ipcMain.handle('inventory:sync', async (_event, payload) => {
     });
 
     return { ok: true, updatedAt: record.updatedAt, path: metaPath };
+  })();
+
+  try {
+    return await trackWrite(work);
   } catch (err) {
     return {
       ok: false,
@@ -123,11 +184,9 @@ ipcMain.handle('candyfe:open-backup-folder', async () => {
 
 // Evita abrir dos ventanas de caja al mismo tiempo compitiendo por los datos locales
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) {
-  app.quit();
-}
-
 let mainWindow = null;
+let isQuitting = false;
+let closeInProgress = false;
 
 function isServerReachable(urlString, timeoutMs = 600) {
   return new Promise((resolve) => {
@@ -176,14 +235,52 @@ async function createMainWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow) {
-      mainWindow.show();
+  const winRef = mainWindow;
+  isQuitting = false;
+  closeInProgress = false;
+
+  winRef.once('ready-to-show', () => {
+    if (!winRef.isDestroyed()) {
+      winRef.show();
+    }
+  });
+
+  // Evita que beforeunload con preventDefault congele el cierre en .exe tras vaciar datos
+  winRef.webContents.on('will-prevent-unload', (event) => {
+    if (isQuitting) {
+      event.preventDefault();
+    }
+  });
+
+  // Flush ordenado de datos y escrituras pendientes en userData antes de cerrar
+  winRef.on('close', (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    if (closeInProgress) return;
+    closeInProgress = true;
+
+    (async () => {
+      try {
+        await requestRendererFlush(winRef, 1200);
+        await waitForPendingWrites(2000);
+      } finally {
+        isQuitting = true;
+        closeInProgress = false;
+        if (!winRef.isDestroyed()) {
+          winRef.close();
+        }
+      }
+    })();
+  });
+
+  winRef.on('closed', () => {
+    if (mainWindow === winRef) {
+      mainWindow = null;
     }
   });
 
   // Abre enlaces externos en el navegador del sistema y evita ventanas internas no deseadas
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  winRef.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       shell.openExternal(url).catch(() => undefined);
     }
@@ -195,44 +292,44 @@ async function createMainWindow() {
   if (!app.isPackaged) {
     const devReady = await isServerReachable(DEV_URL);
     if (devReady) {
-      await mainWindow.loadURL(DEV_URL);
+      await winRef.loadURL(DEV_URL);
     } else if (fs.existsSync(distIndex)) {
-      await mainWindow.loadFile(distIndex);
+      await winRef.loadFile(distIndex);
     } else {
-      await mainWindow.loadURL(
+      await winRef.loadURL(
         `data:text/html;charset=utf-8,${encodeURIComponent(
           '<!doctype html><html lang="es"><body style="font-family:sans-serif;padding:32px;color:#0A2540;"><h2>CandyFe POS</h2><p>Ejecuta primero <code>npm run dev</code> o <code>npm run build</code> antes de iniciar Electron.</p></body></html>'
         )}`
       );
     }
   } else {
-    await mainWindow.loadFile(distIndex);
+    await winRef.loadFile(distIndex);
   }
-
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-  });
 }
 
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
-});
-
-app.whenReady().then(() => {
-  createMainWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     }
   });
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+  app.whenReady().then(() => {
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

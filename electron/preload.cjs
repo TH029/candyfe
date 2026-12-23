@@ -13,4 +13,13 @@ contextBridge.exposeInMainWorld('candyfeElectron', {
     ipcRenderer.on('inventory:updated', handler);
     return () => ipcRenderer.removeListener('inventory:updated', handler);
   },
+  onFlushBeforeClose: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = () => callback();
+    ipcRenderer.on('app:flush-before-close', handler);
+    return () => ipcRenderer.removeListener('app:flush-before-close', handler);
+  },
+  notifyFlushDone: () => {
+    ipcRenderer.send('app:flush-done');
+  },
 });

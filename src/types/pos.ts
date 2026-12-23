@@ -454,6 +454,8 @@ export interface CandyfeElectronApi {
     capitalInmovilizado: number;
   }) => Promise<{ ok: boolean; updatedAt?: string; path?: string; error?: string }>;
   onInventoryUpdated?: (callback: (detail: InventoryUpdatedEvent) => void) => () => void;
+  onFlushBeforeClose?: (callback: () => void) => () => void;
+  notifyFlushDone?: () => void;
   isElectron?: boolean;
 }
 
